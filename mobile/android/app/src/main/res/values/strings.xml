@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Agenda Inteligente</string>
+    <string name="title_activity_main">Agenda Inteligente</string>
+    <string name="package_name">br.com.agendainteligente.app</string>
+    <string name="custom_url_scheme">br.com.agendainteligente.app</string>
+</resources>

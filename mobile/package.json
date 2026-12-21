@@ -1,0 +1,20 @@
+{
+  "name": "agenda-inteligente-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "www": "node build.mjs",
+    "sync": "node build.mjs && cap sync",
+    "android": "npm run sync && cap open android",
+    "ios": "npm run sync && cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.7.1",
+    "@capacitor/core": "^8.7.1",
+    "@capacitor/ios": "^8.7.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.7.1"
+  }
+}

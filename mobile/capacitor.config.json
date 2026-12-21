@@ -1,0 +1,7 @@
+{
+  "appId": "br.com.agendainteligente.app",
+  "appName": "Agenda Inteligente",
+  "webDir": "www",
+  "backgroundColor": "#eef0ea",
+  "android": { "allowMixedContent": false }
+}
