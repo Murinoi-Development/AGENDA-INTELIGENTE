@@ -6,3 +6,4 @@ data/
 mobile/www/
 __pycache__/
 *.tflite
+gpu/resultados/

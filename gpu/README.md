@@ -10,6 +10,21 @@ Cliente -> agenda (VPS, fila só na memória) <- busca pedidos - máquina com GP
 
 A GPU liga quando uma cliente pede e desliga cerca de um minuto depois da última simulação. A agenda precisa estar no ar com HTTPS.
 
+### Testar antes, só com uma foto
+
+Não precisa da agenda no ar nem de segredos. Requer Python e Node.js no computador:
+
+```bash
+pip install modal && modal setup
+```
+```bash
+modal run testar_modal.py --foto minha-foto.jpg
+```
+
+Os resultados ficam em `gpu/resultados`. Neste teste, a foto pode ficar guardada na Modal por até 7 dias; use só foto sua ou de adulto que autorizou.
+
+### Publicar
+
 1. No painel, em **Ajustes > Espelho de IA**, crie a chave da GPU.
 2. No seu computador, dentro desta pasta, entre na sua conta:
 
