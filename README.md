@@ -53,7 +53,7 @@ Isso abre o projeto **Agenda Inteligente** no Android Studio. Em um Mac, troque 
 Para abrir direto pelos programas, rode antes `npm ci` e `API_URL=... npm run sync`:
 
 - Android Studio: pasta `mobile/android`
-- Xcode: `mobile/ios/App/Agenda Inteligente.xcodeproj`
+- Xcode: `mobile/ios/App/Agenda Inteligente.xcodeproj`. O `App.xcodeproj` ao lado é só um atalho que o Capacitor exige; não apague.
 
 Mudou algo em `public/`? Rode o mesmo comando para atualizar o app.
 
