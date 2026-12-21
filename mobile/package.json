@@ -7,7 +7,7 @@
     "www": "node build.mjs",
     "sync": "node build.mjs && cap sync",
     "android": "npm run sync && cap open android",
-    "ios": "npm run sync && cap open ios"
+    "ios": "npm run sync && open \"ios/App/Agenda Inteligente.xcodeproj\""
   },
   "dependencies": {
     "@capacitor/android": "^8.7.1",

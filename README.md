@@ -48,7 +48,14 @@ npm ci
 API_URL=https://agenda.seudominio.com.br npm run android
 ```
 
-Troque `android` por `ios` em um Mac com Xcode. Mudou algo em `public/`? Rode o mesmo comando para atualizar o app.
+Isso abre o projeto **Agenda Inteligente** no Android Studio. Em um Mac, troque `android` por `ios` para abrir no Xcode. Depois é só apertar Run. No Xcode, para usar um iPhone de verdade, escolha antes sua conta em **Signing & Capabilities**.
+
+Para abrir direto pelos programas, rode antes `npm ci` e `API_URL=... npm run sync`:
+
+- Android Studio: pasta `mobile/android`
+- Xcode: `mobile/ios/App/Agenda Inteligente.xcodeproj`
+
+Mudou algo em `public/`? Rode o mesmo comando para atualizar o app.
 
 O GitHub Actions também gera um APK de teste a cada envio, em **Actions > agenda-android**. Defina antes a variável `API_URL` no repositório.
 

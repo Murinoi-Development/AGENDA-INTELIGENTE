@@ -51,5 +51,6 @@ jobs:
       - run: npm ci && npm run sync -- ios
         working-directory: mobile
       - name: Compilar para o simulador
-        run: xcodebuild -project App.xcodeproj -scheme App -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build -quiet
+        run: |
+          xcodebuild -project "Agenda Inteligente.xcodeproj" -scheme "Agenda Inteligente" -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build -quiet
         working-directory: mobile/ios/App
