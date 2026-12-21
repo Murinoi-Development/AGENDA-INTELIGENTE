@@ -2,10 +2,11 @@ import { $, $$, html, raw, render, api, store, fmt, toast, busy, maskPhone, what
 import { parseWhen, understood, matches } from './parse.js';
 import { symbol } from './brand.js';
 import { syncReminders } from './reminders.js';
+import { mirrorView, leaveMirror } from './mirror.js';
 
 const root = $('#root');
 const S = { info: null, step: 'service', service: null, days: [], date: null, wish: '', start: null, booking: null };
-const PROGRESS = { service: 0.12, when: 0.45, who: 0.75, done: 1, mine: 1, wait: 0.45 };
+const PROGRESS = { service: 0.12, when: 0.45, who: 0.75, done: 1, mine: 1, wait: 0.45, mirror: 0.3 };
 
 const mine = () => store.get('bookings') || [];
 /** Busca os horários deste aparelho; `complete` é falso se algum não pôde ser lido. */
@@ -40,6 +41,7 @@ function shell() {
 }
 
 function go(step, focus = true) {
+  if (S.step === 'mirror' && step !== 'mirror') leaveMirror();
   S.step = step;
   $('#mark .symbol').style.setProperty('--grow', PROGRESS[step]);
   VIEWS[step]();
@@ -52,6 +54,9 @@ const VIEWS = {
   service() {
     render($('#view'), html`
       <h1>Qual cuidado você procura?</h1>
+      ${S.look && html`<p class="summary">Visual escolhido: <strong>${S.look}</strong></p>`}
+      ${S.info.mirror && html`<button class="mirror-card" data-go="mirror"><span class="choice-name">Veja no espelho antes</span>
+        <span>Tire uma foto e experimente cortes e cores.</span></button>`}
       <div class="choices">${S.info.services.map((s) => html`
         <button class="choice" data-service="${s.id}">
           <span class="choice-name">${s.name}</span>
@@ -81,7 +86,7 @@ const VIEWS = {
       <p class="summary"><strong>${S.service.name}</strong><br>${fmt.long(S.start)}, às ${fmt.time(S.start)}</p>
       <form id="who">${contact(me)}
         <label>Quer adiantar algo? <small>opcional</small>
-          <textarea name="note" rows="2" maxlength="500" placeholder="Detalhes de saúde podem ficar para a consulta."></textarea></label>
+          <textarea name="note" rows="2" maxlength="500" placeholder="Detalhes de saúde podem ficar para a consulta.">${S.look && `Simulei no espelho: ${S.look}`}</textarea></label>
         ${consent()}
         <button class="primary">Agendar</button>
       </form>`);
@@ -94,6 +99,7 @@ const VIEWS = {
       }
       store.set('me', { name: d.name, phone: d.phone });
       remember(S.booking.token);
+      S.look = null;
       go('done');
       refreshReminders(true);
     });
@@ -122,6 +128,10 @@ const VIEWS = {
         refreshReminders();
       });
     });
+  },
+
+  mirror() {
+    mirrorView($('#view'), S.info.mirror, { back: back('service', 'Serviços'), onBook: (look) => { S.look = look; go('service'); } });
   },
 
   async mine() {

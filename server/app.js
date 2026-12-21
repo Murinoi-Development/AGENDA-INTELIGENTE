@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { newToken, sha, hashPassword, checkPassword } from './db.js';
 import { daySlots } from './schedule.js';
 import { ring } from './push.js';
+import { createMirror, describe, menu } from './mirror.js';
 import * as T from './time.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
@@ -156,15 +157,15 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
 
   // ---------- rotas ----------
   const routes = [];
-  const route = (method, path, handler, admin = false) => routes.push({
-    method, admin, handler,
+  const route = (method, path, handler, admin = false, extra = {}) => routes.push({
+    method, admin, handler, ...extra,
     re: new RegExp(`^${path.replace(/:(\w+)/g, '(?<$1>[\\w-]+)').replace('.ics', '\\.ics')}$`),
   });
   const adminRoute = (m, p, h) => route(m, `/api/admin${p}`, h, true);
 
   route('GET', '/api/health', () => ({ ok: true }));
   route('GET', '/api/info', () => ({
-    business: setting('business'), today: today(), horizonDays: setting('rules').horizonDays,
+    business: setting('business'), today: today(), mirror: mirrorReady() ? menu() : null, horizonDays: setting('rules').horizonDays,
     services: all('SELECT id, name, description, duration, price_cents FROM services WHERE active = 1 ORDER BY id'),
   }));
   route('GET', '/api/availability', ({ query, ip }) => {
@@ -219,6 +220,41 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     notify('Lista de espera', `${text(body.name, 80)} quer uma vaga.`);
     return { ok: true };
   });
+
+  // ---------- espelho de IA ----------
+  const mirror = createMirror(() => now().getTime());
+  setInterval(mirror.sweep, 60_000).unref();
+  const mirrorReady = () => { const m = setting('mirror'); return m.enabled && !!m.key && mirror.online(); };
+  const PHOTO = { maxBody: 3_000_000 };
+  const jpeg = (v) => (typeof v === 'string' && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(v) ? v : fail(400, 'Envie uma foto em JPEG.'));
+
+  route('POST', '/api/mirror', ({ body, ip }) => {
+    if (!mirrorReady()) fail(503, 'O espelho está descansando agora. Tente mais tarde.');
+    limit(ip, 'mirror', 15, 36e5);
+    if (body.consent !== true) fail(400, 'É preciso autorizar o uso da foto.');
+    const look = describe(body.look) ?? fail(400, 'Escolha ao menos uma mudança.');
+    const photo = jpeg(body.photo);
+    if (mirror.usedToday(today()) >= setting('mirror').daily) fail(429, 'As simulações de hoje acabaram. Volte amanhã.');
+    if (mirror.full()) fail(503, 'Muita gente no espelho agora. Tente em um minuto.');
+    return { id: mirror.add(photo, look, today()), label: look.label };
+  }, false, PHOTO);
+  route('GET', '/api/mirror/:id', ({ params }) => mirror.view(params.id) ?? fail(404, 'Essa simulação já foi apagada.'));
+  route('DELETE', '/api/mirror/:id', ({ params }) => { mirror.remove(params.id); return { ok: true }; });
+
+  // A GPU busca os pedidos aqui; ela nunca precisa ficar exposta na internet.
+  route('POST', '/api/worker/next', () => (setting('mirror').enabled ? mirror.take() : {}), false, { worker: true });
+  route('POST', '/api/worker/:id', ({ params, body }) => {
+    mirror.finish(params.id, body.image ? { image: jpeg(body.image) } : { error: text(body.error, 200) || 'Não deu para simular com essa foto.' });
+    return { ok: true };
+  }, false, { worker: true, ...PHOTO });
+
+  const mirrorStatus = () => { const m = setting('mirror'); return { enabled: m.enabled, daily: m.daily, hasKey: !!m.key, online: mirror.online(), used: mirror.usedToday(today()) }; };
+  adminRoute('GET', '/mirror', mirrorStatus);
+  adminRoute('PUT', '/mirror', ({ body }) => {
+    save('mirror', { ...setting('mirror'), enabled: body.enabled === true, daily: int(body.daily, 1, 5000, 'limite por dia') });
+    return mirrorStatus();
+  });
+  adminRoute('POST', '/mirror/key', () => { const key = newToken(); save('mirror', { ...setting('mirror'), key: sha(key) }); return { key }; });
 
   // Assinatura para Google Agenda / Calendário da Apple.
   route('GET', '/calendario/:token.ics', ({ params }) => {
@@ -399,10 +435,10 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   adminRoute('POST', '/feed/rotate', () => { save('feed', newToken()); return { feed: `/calendario/${setting('feed')}.ics` }; });
 
   // ---------- HTTP ----------
-  async function readJson(req) {
+  async function readJson(req, max = 50_000) {
     if (!/^application\/json\b/.test(req.headers['content-type'] || '')) fail(415, 'Envie JSON.');
     const chunks = []; let size = 0;
-    for await (const c of req) { if ((size += c.length) > 50_000) fail(413, 'Conteúdo grande demais.'); chunks.push(c); }
+    for await (const c of req) { if ((size += c.length) > max) fail(413, 'Conteúdo grande demais.'); chunks.push(c); }
     let v;
     try { v = JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { fail(400, 'JSON inválido.'); }
     return v && typeof v === 'object' && !Array.isArray(v) ? v : fail(400, 'JSON inválido.');
@@ -464,7 +500,11 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
         session = token && get('SELECT * FROM sessions WHERE hash = ? AND expires > ?', sha(token), Date.now());
         if (!session) fail(401, 'Entre para continuar.');
       }
-      const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {};
+      if (r.worker) {
+        const key = setting('mirror').key;
+        if (!key || sha(req.headers.authorization?.replace(/^Bearer /, '') || '') !== key) fail(401, 'Chave da GPU inválida.');
+      }
+      const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req, r.maxBody) : {};
       const out = r.handler({ params: match.groups ?? {}, query: url.searchParams, body, session, ip, isApp, secure, res });
       if (out.file) {
         res.setHeader('Content-Type', 'application/octet-stream');

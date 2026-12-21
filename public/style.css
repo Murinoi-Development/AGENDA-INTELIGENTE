@@ -81,7 +81,7 @@ form { display: grid; gap: 1rem; }
 .appt { background: var(--moss); color: #fff; } .appt.scheduled { background: #fbeedd; color: #5e3406; box-shadow: inset 0 0 0 1.5px var(--amber); } .appt.done { background: #cdd3c1; color: var(--ink); } .appt.no_show { background: #f3dcd8; color: #6f1f16; text-decoration: line-through; }
 .blocked { background: repeating-linear-gradient(135deg, #d3d7ca 0 6px, #e0e3d9 6px 12px); }
 .now { position: absolute; z-index: 2; inset-inline: 0; height: 2px; background: var(--amber); pointer-events: none; }
-.panel section { display: grid; gap: .75rem; margin-top: .75rem; } .panel section > .secondary, .panel section > .link, #logout, #pass .secondary, #cfg > .primary { justify-self: start; }
+.panel section { display: grid; gap: .75rem; margin-top: .75rem; } .panel section > .secondary, .panel section > .link, #logout, #pass .secondary, #mirror .secondary, #cfg > .primary { justify-self: start; }
 .rows { list-style: none; padding: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .rows li { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; justify-content: space-between; } .rows li + li { border-top: 1px solid var(--line); } .rows li > div:first-child { display: grid; min-width: 0; flex: 1 1 180px; } .rows span { color: var(--soft); } .rows li:not(:has(.row-main)) { padding: .75rem 1rem; }
 .row-main { display: grid; width: 100%; text-align: left; padding: .8rem 1rem; } .row-main:hover { background: var(--mist); } .row-actions { display: flex; gap: .4rem; }
@@ -94,3 +94,19 @@ dialog h2 { font-size: 1.5rem; padding-right: 2.5rem; } .close { position: absol
   .tabs button { min-height: 46px; text-align: left; padding: 0 .85rem; border-radius: 10px; } .tabs [aria-current=page] { background: var(--mist); box-shadow: none; } .toast { bottom: 28px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Espelho de IA */
+.mirror-card { display: grid; gap: .15rem; width: 100%; text-align: left; margin-bottom: .6rem; padding: 1.1rem 1.2rem; border-radius: 14px; background: var(--moss); color: #fff; } .mirror-card:hover { background: #343d2a; }
+.booking main > .summary { margin-bottom: 1rem; }
+.shot { position: relative; width: min(100%, 420px); border-radius: 18px; overflow: hidden; background: var(--line); margin-bottom: 1rem; } .shot img { display: block; width: 100%; }
+.shot .after { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--cut)); }
+.shot::after { content: ''; position: absolute; inset: 0 auto 0 var(--cut); width: 2px; background: #fff; } .shot:not(.compare)::after { display: none; }
+.shot figcaption { position: absolute; left: 10px; bottom: 10px; z-index: 1; padding: .15rem .6rem; border-radius: 6px; background: rgb(37 43 32 / .8); color: #fff; font-size: .875rem; }
+.slider { width: min(100%, 420px); min-height: 44px; padding: 0; border: 0; background: none; accent-color: var(--moss); }
+.working img { animation: breathe 1.8s ease-in-out infinite alternate; } @keyframes breathe { to { opacity: .55; } }
+fieldset { border: 0; padding: 0; min-width: 0; } legend { font-weight: 600; margin-bottom: .5rem; padding: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: .5rem; } .chips label { display: block; position: relative; font-weight: 500; }
+.chips input { position: absolute; inset: 0; opacity: 0; min-height: 0; height: 100%; cursor: pointer; } .chips span { display: grid; align-items: center; min-height: 44px; padding: .4rem .95rem; border: 1px solid #8b937e; border-radius: 10px; background: var(--paper); }
+.chips :checked + span { background: var(--moss); border-color: var(--moss); color: #fff; } .chips :focus-visible + span { outline: 3px solid var(--amber); outline-offset: 2px; }
+.filebtn { position: relative; cursor: pointer; } .filebtn input { position: absolute; inset: 0; opacity: 0; height: 100%; cursor: pointer; } .filebtn:focus-within { outline: 3px solid var(--amber); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .working img { animation: none; } }

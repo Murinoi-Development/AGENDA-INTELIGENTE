@@ -122,7 +122,7 @@ const VIEWS = {
 
   async ajustes() {
     render($('#view'), html`<h1>Ajustes</h1><p class="empty">Carregando…</p>`);
-    const [cfg, services] = await Promise.all([admin('/settings'), admin('/services')]);
+    const [cfg, services, mirror] = await Promise.all([admin('/settings'), admin('/services'), admin('/mirror')]);
     if (S.tab !== 'ajustes') return;
     S.services = services;
     const names = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
@@ -144,6 +144,11 @@ const VIEWS = {
           <label>Instagram <input name="instagram" value="${cfg.business.instagram}"></label></div>
           <label>Endereço <input name="address" maxlength="200" value="${cfg.business.address}"></label></section>
         <button class="primary">Salvar ajustes</button></form>
+      <section><h2>Espelho de IA</h2>
+        <p>A cliente tira uma foto e vê como ficaria o cabelo. ${mirror.online ? `GPU conectada. ${mirror.used} de ${mirror.daily} simulações usadas hoje.` : 'GPU desconectada: o espelho não aparece para as clientes.'}</p>
+        <form id="mirror"><label class="check"><input type="checkbox" name="enabled" ${mirror.enabled && 'checked'}><span>Mostrar o espelho no agendamento</span></label>
+          ${num('daily', 'Limite de simulações por dia', mirror.daily, 1, 5000)}<button class="secondary">Salvar espelho</button></form>
+        <button class="link" id="mirror-key">${mirror.hasKey ? 'Trocar a chave da GPU' : 'Criar chave da GPU'}</button></section>
       <section><h2>Agenda no calendário do celular</h2>
         <p>Assine este endereço no Google Agenda ou no Calendário do iPhone para ver os atendimentos junto com seus compromissos. Quem tiver o link vê os nomes, então não compartilhe.</p>
         <div class="copy"><input readonly id="feed" aria-label="Endereço do calendário" value="${siteUrl(cfg.feed)}"><button class="secondary" id="copy">Copiar</button></div>
@@ -175,6 +180,19 @@ const VIEWS = {
       try { await navigator.clipboard.writeText($('#feed').value); toast('Link copiado.'); } catch { $('#feed').select(); toast('Link selecionado. Copie manualmente.'); }
     };
     $('#rotate').onclick = (e) => { if (confirm('O link atual vai parar de funcionar. Continuar?')) busy(e.target, async () => { $('#feed').value = siteUrl((await admin('/feed/rotate', 'POST', {})).feed); toast('Novo link criado.'); }); };
+    $('#mirror').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const f = e.target.elements;
+      busy($('button', e.target), async () => { await admin('/mirror', 'PUT', { enabled: f.enabled.checked, daily: +f.daily.value }); toast('Espelho salvo.'); });
+    });
+    $('#mirror-key').onclick = (e) => {
+      if (mirror.hasKey && !confirm('A GPU atual vai desconectar até receber a nova chave. Continuar?')) return;
+      busy(e.target, async () => {
+        const { key } = await admin('/mirror/key', 'POST', {});
+        mirror.hasKey = true;
+        dialog(html`<h2>Chave da GPU</h2><p>Copie agora; ela não aparece de novo. Use em CHAVE_GPU na máquina com a placa.</p><input readonly aria-label="Chave da GPU" value="${key}">`);
+      });
+    };
     $('#pass').addEventListener('submit', (e) => {
       e.preventDefault();
       busy($('button', e.target), async () => { await admin('/password', 'POST', Object.fromEntries(new FormData(e.target))); e.target.reset(); toast('Senha trocada.'); });

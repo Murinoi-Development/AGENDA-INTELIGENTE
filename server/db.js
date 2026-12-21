@@ -26,6 +26,7 @@ const DEFAULTS = {
     instagram: 'robertafterapiacapilar_spa',
   },
   hours: { 0: [], 1: week, 2: week, 3: week, 4: week, 5: week, 6: [] },
+  mirror: { enabled: false, daily: 40, key: '' },
   rules: { step: 30, buffer: 10, leadHours: 3, horizonDays: 45 },
 };
 // Exemplos para começar; nomes, durações e preços se ajustam no painel.

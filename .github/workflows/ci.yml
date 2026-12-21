@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm test
+      - run: pip install --user numpy pillow && python3 -m unittest
+        working-directory: gpu
   android:
     needs: testes
     runs-on: ubuntu-latest

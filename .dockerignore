@@ -1,6 +1,7 @@
 .git
 data
 mobile
+gpu
 test
 node_modules
 .env
