@@ -40,7 +40,7 @@ export function phoneBR(v) {
   return d;
 }
 
-export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', backup, fetcher } = {}) {
+export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', backup, fetcher, modal } = {}) {
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
@@ -222,9 +222,13 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   });
 
   // ---------- espelho de IA ----------
-  const mirror = createMirror(() => now().getTime());
+  const mirror = createMirror(() => now().getTime(), modal && (async () => {
+    const r = await (fetcher ?? fetch)(modal.url, { method: 'POST', signal: AbortSignal.timeout(60_000),
+      headers: { 'Modal-Key': modal.key, 'Modal-Secret': modal.secret } });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  }));
   setInterval(mirror.sweep, 60_000).unref();
-  const mirrorReady = () => { const m = setting('mirror'); return m.enabled && !!m.key && mirror.online(); };
+  const mirrorReady = () => { const m = setting('mirror'); return m.enabled && !!m.key && (!!modal || mirror.online()); };
   const PHOTO = { maxBody: 3_000_000 };
   const jpeg = (v) => (typeof v === 'string' && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(v) ? v : fail(400, 'Envie uma foto em JPEG.'));
 
@@ -248,7 +252,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     return { ok: true };
   }, false, { worker: true, ...PHOTO });
 
-  const mirrorStatus = () => { const m = setting('mirror'); return { enabled: m.enabled, daily: m.daily, hasKey: !!m.key, online: mirror.online(), used: mirror.usedToday(today()) }; };
+  const mirrorStatus = () => { const m = setting('mirror'); return { enabled: m.enabled, daily: m.daily, hasKey: !!m.key, online: mirror.online(), onDemand: !!modal, used: mirror.usedToday(today()) }; };
   adminRoute('GET', '/mirror', mirrorStatus);
   adminRoute('PUT', '/mirror', ({ body }) => {
     save('mirror', { ...setting('mirror'), enabled: body.enabled === true, daily: int(body.daily, 1, 5000, 'limite por dia') });

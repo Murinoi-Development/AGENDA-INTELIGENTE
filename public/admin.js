@@ -145,7 +145,7 @@ const VIEWS = {
           <label>Endereço <input name="address" maxlength="200" value="${cfg.business.address}"></label></section>
         <button class="primary">Salvar ajustes</button></form>
       <section><h2>Espelho de IA</h2>
-        <p>A cliente tira uma foto e vê como ficaria o cabelo. ${mirror.online ? `GPU conectada. ${mirror.used} de ${mirror.daily} simulações usadas hoje.` : 'GPU desconectada: o espelho não aparece para as clientes.'}</p>
+        <p>A cliente tira uma foto e vê como ficaria o cabelo. ${mirror.online || mirror.onDemand ? `${mirror.online ? 'GPU ligada.' : 'A GPU liga sozinha quando alguém pedir.'} ${mirror.used} de ${mirror.daily} simulações usadas hoje.` : 'GPU desconectada: o espelho não aparece para as clientes.'}</p>
         <form id="mirror"><label class="check"><input type="checkbox" name="enabled" ${mirror.enabled && 'checked'}><span>Mostrar o espelho no agendamento</span></label>
           ${num('daily', 'Limite de simulações por dia', mirror.daily, 1, 5000)}<button class="secondary">Salvar espelho</button></form>
         <button class="link" id="mirror-key">${mirror.hasKey ? 'Trocar a chave da GPU' : 'Criar chave da GPU'}</button></section>

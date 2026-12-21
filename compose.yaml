@@ -8,6 +8,10 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:?rode deploy/instalar.sh}
       SITE_URL: https://${DOMAIN:?rode deploy/instalar.sh}
       TRUST_PROXY: "1"
+      # Espelho de IA na Modal (opcional): veja gpu/README.md
+      MODAL_URL: ${MODAL_URL:-}
+      MODAL_KEY: ${MODAL_KEY:-}
+      MODAL_SECRET: ${MODAL_SECRET:-}
     volumes: [dados:/app/data]
     # Só o próprio VPS alcança esta porta; o público entra pelo HTTPS.
     ports: ["127.0.0.1:${APP_PORT:-3000}:3000"]

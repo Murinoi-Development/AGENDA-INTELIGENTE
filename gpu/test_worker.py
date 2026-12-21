@@ -1,5 +1,7 @@
 import io
+import time
 import unittest
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -59,6 +61,22 @@ class Testes(unittest.TestCase):
         self.assertEqual(Image.open(io.BytesIO(saida)).size, (240, 320))
         with self.assertRaises(worker.FotoInadequada):
             worker.simular(jpg.getvalue(), "x", lambda rgb: np.zeros_like(co), gerar)
+
+    def test_desliga_quando_a_fila_esvazia(self):
+        fila, enviados = [{"id": "a", "image": "", "prompt": "x"}], []
+
+        def chamar(caminho, corpo):
+            if caminho != "next":
+                enviados.append((caminho, corpo))
+                return {}
+            return fila.pop() if fila else {}
+
+        with mock.patch.multiple(worker, chamar=chamar, URL="https://x", CHAVE="k"):
+            inicio = time.monotonic()
+            worker.trabalhar(None, None, ocioso=1)
+        self.assertLess(time.monotonic() - inicio, 5)
+        self.assertEqual(enviados[0][0], "a")
+        self.assertIn("error", enviados[0][1])
 
 
 if __name__ == "__main__":

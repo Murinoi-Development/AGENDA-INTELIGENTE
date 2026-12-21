@@ -91,15 +91,34 @@ def simular(dados, texto, segmentar, gerar):
     raise FotoInadequada("Não conseguimos um resultado fiel com essa foto. Tente outra, de frente e com boa luz.")
 
 
-def main():
+def conferir_ambiente():
     if not URL.startswith("https://") or not CHAVE:
         sys.exit("Defina AGENDA_URL (com https://) e CHAVE_GPU.")
-    print("Carregando o modelo; na primeira vez ele é baixado e pode demorar.", flush=True)
-    segmentar, gerar = abrir_segmentador(), abrir_modelo()
-    gerar(Image.new("RGB", (768, 1024), "gray"), "a portrait photo", 0)  # aquece a placa
-    print("GPU pronta.", flush=True)
-    espera = 1
-    while True:
+
+
+def atender(pedido, segmentar, gerar):
+    inicio = time.monotonic()
+    try:
+        imagem = simular(base64.b64decode(pedido["image"]), pedido["prompt"], segmentar, gerar)
+        resposta = {"image": base64.b64encode(imagem).decode()}
+    except FotoInadequada as e:
+        resposta = {"error": str(e)}
+    except Exception as e:  # um pedido com defeito não derruba o serviço
+        print(f"Falha: {type(e).__name__}", flush=True)
+        resposta = {"error": "Algo falhou na simulação. Tente de novo."}
+    try:
+        chamar(pedido["id"], resposta)
+    except (OSError, ValueError) as e:
+        print(f"Resultado não entregue ({type(e).__name__}).", flush=True)
+    print(f"Pedido concluído em {time.monotonic() - inicio:.1f}s", flush=True)
+
+
+def trabalhar(segmentar, gerar, ocioso=None):
+    """Atende a fila. Com `ocioso` (segundos), encerra ao ficar sem pedidos, para a GPU desligar."""
+    conferir_ambiente()
+    espera, ultimo = 1, time.monotonic()
+    limite = min(ocioso, 5) if ocioso else None  # acordada à toa: sai logo
+    while limite is None or time.monotonic() - ultimo < limite:
         try:
             pedido = chamar("next", {})
             espera = 1
@@ -111,23 +130,21 @@ def main():
             time.sleep(espera)
             espera = min(espera * 2, 30)
             continue
-        if "id" not in pedido:
+        if "id" in pedido:
+            atender(pedido, segmentar, gerar)
+            ultimo, limite = time.monotonic(), ocioso
+        else:
             time.sleep(1)
-            continue
-        inicio = time.monotonic()
-        try:
-            imagem = simular(base64.b64decode(pedido["image"]), pedido["prompt"], segmentar, gerar)
-            resposta = {"image": base64.b64encode(imagem).decode()}
-        except FotoInadequada as e:
-            resposta = {"error": str(e)}
-        except Exception as e:  # um pedido com defeito não derruba o serviço
-            print(f"Falha: {type(e).__name__}", flush=True)
-            resposta = {"error": "Algo falhou na simulação. Tente de novo."}
-        try:
-            chamar(pedido["id"], resposta)
-        except (OSError, ValueError) as e:
-            print(f"Resultado não entregue ({type(e).__name__}).", flush=True)
-        print(f"Pedido concluído em {time.monotonic() - inicio:.1f}s", flush=True)
+    print("Fila vazia; encerrando.", flush=True)
+
+
+def main():
+    conferir_ambiente()
+    print("Carregando o modelo; na primeira vez ele é baixado e pode demorar.", flush=True)
+    segmentar, gerar = abrir_segmentador(), abrir_modelo()
+    gerar(Image.new("RGB", (768, 1024), "gray"), "a portrait photo", 0)  # aquece a placa
+    print("GPU pronta.", flush=True)
+    trabalhar(segmentar, gerar)
 
 
 if __name__ == "__main__":

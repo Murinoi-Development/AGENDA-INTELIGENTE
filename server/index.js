@@ -10,9 +10,16 @@ const generated = ensureAdmin(db, email, process.env.ADMIN_PASSWORD);
 if (generated) console.log(`\nPrimeiro acesso ao painel\n  e-mail: ${email}\n  senha:  ${generated}\nTroque a senha em Ajustes.\n`);
 
 const port = Number(process.env.PORT || 3000);
+const { MODAL_URL, MODAL_KEY, MODAL_SECRET } = process.env;
+if (MODAL_URL && !(MODAL_URL.startsWith('https://') && MODAL_KEY && MODAL_SECRET)) {
+  console.error('Para usar a Modal, defina MODAL_URL (https), MODAL_KEY e MODAL_SECRET.');
+  process.exit(1);
+}
+
 const server = createServer(createApp(db, {
   trustProxy: process.env.TRUST_PROXY === '1',
   siteUrl: process.env.SITE_URL,
+  modal: MODAL_URL ? { url: MODAL_URL, key: MODAL_KEY, secret: MODAL_SECRET } : undefined,
   backup: () => dailyBackup(db, path, { force: true }),
 }));
 

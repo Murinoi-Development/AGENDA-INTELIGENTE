@@ -6,7 +6,43 @@ Simula cortes, cores e finalizações na foto da cliente. O VPS da agenda não p
 Cliente -> agenda (VPS, fila só na memória) <- busca pedidos - máquina com GPU
 ```
 
-## O que é preciso
+## Modal (recomendado)
+
+A GPU liga quando uma cliente pede e desliga cerca de um minuto depois da última simulação. A agenda precisa estar no ar com HTTPS.
+
+1. No painel, em **Ajustes > Espelho de IA**, crie a chave da GPU.
+2. No seu computador, dentro desta pasta, entre na sua conta:
+
+```bash
+pip install modal && modal setup
+```
+
+3. No site da Modal, em **Secrets**, crie um segredo do tipo Custom chamado `espelho-agenda` com `AGENDA_URL` (`https://agenda.seudominio.com.br`) e `CHAVE_GPU` (a chave do passo 1).
+4. Baixe o modelo uma vez, sem gastar GPU, e publique:
+
+```bash
+modal run modal_app.py::baixar
+```
+```bash
+modal deploy modal_app.py
+```
+
+5. Copie o endereço de `acordar` que aparece no final. Nas configurações da Modal, crie um **Proxy Auth Token**.
+6. No VPS, acrescente ao arquivo `.env` da agenda (`sudo nano .env`):
+
+```
+MODAL_URL=https://...modal.run
+MODAL_KEY=wk-...
+MODAL_SECRET=ws-...
+```
+
+7. Aplique com `sudo bash deploy/instalar.sh` e marque "Mostrar o espelho" em **Ajustes**.
+
+Defina também um limite de gasto na sua conta da Modal. Para ver o que aconteceu: `modal app logs espelho-agenda`.
+
+A foto nunca vai na chamada que acorda a GPU, porque a Modal guarda entradas e saídas de funções por até 7 dias. O contêiner busca a foto na agenda e a mantém só na memória.
+
+## Máquina própria: o que é preciso
 
 - GPU NVIDIA com 16 GB de memória ou mais (com menos de 20 GB, parte do modelo fica na RAM e a simulação é mais lenta)
 - 32 GB de RAM e cerca de 40 GB de disco livre
@@ -14,7 +50,7 @@ Cliente -> agenda (VPS, fila só na memória) <- busca pedidos - máquina com GP
 
 Serve um computador no próprio salão ou uma GPU alugada.
 
-## Ligar
+## Máquina própria: ligar
 
 1. No painel, em **Ajustes > Espelho de IA**, crie a chave da GPU e marque "Mostrar o espelho".
 2. Na máquina com GPU, dentro desta pasta:

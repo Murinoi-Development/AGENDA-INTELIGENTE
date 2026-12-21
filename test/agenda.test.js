@@ -232,3 +232,37 @@ test('espelho: só aparece com GPU ativa, guarda pouco e apaga a foto', async (t
   assert.equal((await ask()).status, 429);
   assert.ok(!JSON.stringify(db.prepare('SELECT * FROM settings').all()).includes(key));
 });
+
+test('espelho na Modal: acorda a GPU uma vez, sem enviar a foto, e avisa se ela falhar', async (t) => {
+  let clock = NOW.getTime(), status = 200;
+  const calls = [];
+  const fetcher = async (url, o) => { calls.push({ url, ...o }); return new Response('{}', { status }); };
+  const { call, login } = await start(t, { now: () => new Date(clock), fetcher, modal: { url: 'https://x.modal.run', key: 'wk', secret: 'ws' } });
+  const admin = await login();
+  const { key } = (await admin('POST', '/mirror/key', {})).data;
+  const gpu = (path, body = {}) => call('POST', `/api/worker/${path}`, body, { authorization: `Bearer ${key}` });
+  await admin('PUT', '/mirror', { enabled: true, daily: 20 });
+  assert.ok((await call('GET', '/api/info')).data.mirror);
+  const photo = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]).toString('base64');
+  const ask = async () => (await call('POST', '/api/mirror', { photo, look: { cut: 'pixie' }, consent: true })).data.id;
+  const view = async (id) => (await call('GET', `/api/mirror/${id}`)).data;
+
+  const a = await ask(); await ask();
+  assert.equal((await view(a)).warming, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body, undefined);
+  assert.equal(calls[0].headers['Modal-Key'], 'wk');
+  for (let i = 0; i < 2; i++) await gpu((await gpu('next')).data.id, { image: photo });
+  assert.equal((await view(a)).status, 'done');
+
+  await ask(); assert.equal(calls.length, 1); // GPU ainda ligada
+  await gpu((await gpu('next')).data.id, { image: photo });
+  clock += 90_000;
+  const lost = await ask(); assert.equal(calls.length, 2); // já tinha desligado
+  clock += 301_000;
+  assert.equal((await view(lost)).status, 'failed');
+  status = 401;
+  const refused = await ask();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal((await view(refused)).status, 'failed');
+});

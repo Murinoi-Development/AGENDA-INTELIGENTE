@@ -78,7 +78,7 @@ export function mirrorView(view, groups, { back, onBook }) {
       if (!active()) return;
       if (r.status === 'done') { compare(r); return; }
       if (r.status === 'failed') { discard(); pick(); toast(r.error, true); return; }
-      $('#state').textContent = r.ahead ? `Há ${r.ahead} na sua frente.` : 'Só um instante.';
+      $('#state').textContent = r.warming ? 'Ligando o espelho. A primeira simulação pode levar alguns minutos.' : r.ahead ? `Há ${r.ahead} na sua frente.` : 'Só um instante.';
     }
   }
 

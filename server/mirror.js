@@ -48,11 +48,13 @@ const KEEP_MS = 15 * 60_000;   // tudo some em até 15 minutos
 const LEASE_MS = 120_000;      // GPU que não responde perde o pedido
 const ONLINE_MS = 45_000;
 const MAX_JOBS = 12;
+const CONTACT_MS = 5 * 60_000; // GPU chamada que não aparece
+const REWAKE_MS = 150_000;
 
 /** Fila apenas em memória: nenhuma foto vai para disco, banco ou backup. */
-export function createMirror(clock = Date.now) {
+export function createMirror(clock = Date.now, wake = null) {
   const jobs = new Map();
-  let seen = -Infinity, day = '', count = 0;
+  let seen = -Infinity, called = -Infinity, day = '', count = 0;
 
   function sweep() {
     const t = clock();
@@ -61,8 +63,22 @@ export function createMirror(clock = Date.now) {
       else if (j.status === 'running' && t - j.taken > LEASE_MS) {
         if (j.tries >= 2) Object.assign(j, { status: 'failed', photo: null, error: 'A simulação demorou demais. Tente de novo.' });
         else j.status = 'waiting';
+      } else if (j.status === 'waiting' && t - j.created > CONTACT_MS && seen < j.created) {
+        Object.assign(j, { status: 'failed', photo: null, error: 'O espelho não respondeu. Tente mais tarde.' });
       }
     }
+  }
+  /** Liga a GPU sob demanda se há pedido e ninguém trabalhando. A chamada não leva foto. */
+  function call() {
+    if (!wake) return;
+    const t = clock(), all = [...jobs.values()];
+    if (!all.some((j) => j.status === 'waiting') || all.some((j) => j.status === 'running')) return;
+    if (t - seen < 10_000 || (t - called < REWAKE_MS && seen < called)) return;
+    called = t;
+    wake().catch((e) => {
+      console.error('GPU não acordou:', e.message);
+      for (const j of jobs.values()) if (j.status === 'waiting') Object.assign(j, { status: 'failed', photo: null, error: 'O espelho não respondeu. Tente mais tarde.' });
+    });
   }
   return {
     sweep,
@@ -74,14 +90,15 @@ export function createMirror(clock = Date.now) {
       count++;
       const id = randomBytes(24).toString('base64url');
       jobs.set(id, { photo, prompt: look.prompt, label: look.label, status: 'waiting', tries: 0, created: clock() });
+      call();
       return id;
     },
     view(id) {
-      sweep();
+      sweep(); call();
       const j = jobs.get(id);
       if (!j) return null;
       const ahead = j.status === 'waiting' ? [...jobs.values()].filter((o) => o.photo && o.created < j.created).length : 0;
-      return { status: j.status, ahead, image: j.image, error: j.error, label: j.label };
+      return { status: j.status, ahead, warming: j.status === 'waiting' && clock() - seen > ONLINE_MS, image: j.image, error: j.error, label: j.label };
     },
     remove: (id) => jobs.delete(id),
     take() {
