@@ -26,17 +26,42 @@ Na primeira execução, o terminal mostra o e-mail e a senha do painel. Para def
 
 Os serviços e horários iniciais são exemplos. Ajuste em **Ajustes** antes de divulgar.
 
-## Publicar
+## Publicar no VPS (Hostinger)
 
-Use qualquer hospedagem que rode o `Dockerfile` e tenha **disco permanente** em `/app/data`, onde fica o banco. Rode uma única instância.
+```
+Webapp, Android e iOS  ->  HTTPS (Caddy)  ->  agenda (Node.js + SQLite)  ->  backup diário
+```
 
-| Variável | Uso |
+Antes, crie no DNS do domínio um registro **A** (por exemplo `agenda`) com o IP do VPS. Depois, no terminal do VPS:
+
+```bash
+git clone https://github.com/Murinoi-Development/AGENDA-INTELIGENTE.git agenda
+```
+```bash
+cd agenda && sudo bash deploy/instalar.sh
+```
+
+O instalador pergunta o domínio e o e-mail, liga o HTTPS e mostra a senha do primeiro acesso. Se já houver outro site nas portas 80 ou 443, ele não mexe nele e indica como ligar a agenda.
+
+| Tarefa | Comando, dentro da pasta `agenda` |
 | --- | --- |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Primeiro acesso (senha com 10 caracteres ou mais) |
-| `TRUST_PROXY=1` | Quando a hospedagem fornece o HTTPS na frente do app (o caso comum) |
-| `PORT`, `DB_PATH`, `TIMEZONE` | Opcionais. Padrão: `3000`, `data/agenda.db`, `America/Sao_Paulo` |
+| Atualizar | `git pull && sudo bash deploy/instalar.sh` |
+| Esqueci a senha | `sudo docker compose exec app node server/senha.js` |
+| Ver mensagens do servidor | `sudo docker compose logs --tail 50 app` |
 
-Faça backup periódico do banco. Ele contém dados pessoais, então guarde a cópia em local seguro.
+**Backup:** o servidor guarda uma cópia por dia, por 14 dias. Como elas ficam no mesmo VPS, baixe uma regularmente em **Ajustes > Cópia de segurança**. Para restaurar:
+
+```bash
+sudo docker compose stop app
+```
+```bash
+cat minha-copia.db | sudo docker compose run --rm -T app sh -c 'cat > data/nova.db && rm -f data/agenda.db-wal data/agenda.db-shm && mv data/nova.db data/agenda.db'
+```
+```bash
+sudo docker compose start app
+```
+
+**Avisos:** ative em **Ajustes**, no navegador do celular ou computador. No iPhone, primeiro adicione o painel à Tela de Início. O app da cliente lembra do horário um dia e duas horas antes.
 
 ## Apps Android e iOS
 

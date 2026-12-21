@@ -1,6 +1,6 @@
 // Abre instantâneo e resiste a queda de rede. Dados da agenda nunca são guardados aqui.
-const CACHE = 'agenda-v1';
-const SHELL = ['/', '/admin', '/style.css', '/app.js', '/admin.js', '/ui.js', '/parse.js', '/brand.js', '/config.js',
+const CACHE = 'agenda-v2';
+const SHELL = ['/', '/admin', '/style.css', '/app.js', '/admin.js', '/ui.js', '/parse.js', '/brand.js', '/reminders.js', '/config.js',
   '/fonts/marcellus-latin-400-normal.woff2', '/fonts/figtree-latin-wght-normal.woff2', '/icons/icon-192.png'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys()
@@ -12,4 +12,18 @@ self.addEventListener('fetch', (e) => {
     if (res.ok && !url.search) { const copy = res.clone(); e.waitUntil(caches.open(CACHE).then((c) => c.put(e.request, copy))); }
     return res;
   }).catch(async () => (await caches.match(e.request, { ignoreSearch: true })) || Response.error()));
+});
+
+// O aviso chega sem conteúdo; o texto vem do nosso servidor, usando a sessão do painel.
+self.addEventListener('push', (e) => e.waitUntil((async () => {
+  let n = { title: 'Agenda', body: 'Há novidades na sua agenda.' };
+  try { const r = await fetch('/api/admin/notice'); if (r.ok) n = await r.json(); } catch { /* usa o texto padrão */ }
+  await self.registration.showNotification(n.title, { body: n.body, icon: '/icons/icon-192.png' });
+})()));
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((list) => {
+    const open = list.find((c) => new URL(c.url).pathname === '/admin');
+    return open ? open.focus() : self.clients.openWindow('/admin');
+  }));
 });

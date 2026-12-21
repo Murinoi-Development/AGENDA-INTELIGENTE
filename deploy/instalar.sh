@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Instala ou atualiza a agenda no VPS. Pode ser executado de novo sem perder dados.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ "$(id -u)" = 0 ] || { echo "Rode com sudo: sudo bash deploy/instalar.sh"; exit 1; }
+
+if ! docker compose version >/dev/null 2>&1; then
+  if command -v docker >/dev/null; then echo "Docker encontrado sem o Compose. Instale o pacote docker-compose-plugin e rode de novo."; exit 1; fi
+  read -rp "O Docker não está instalado. Instalar pelo script oficial? [s/N] " ok
+  [[ "$ok" =~ ^[sS]$ ]] || exit 1
+  curl -fsSL https://get.docker.com -o /tmp/get-docker.sh && sh /tmp/get-docker.sh
+fi
+
+if [ ! -f .env ]; then
+  read -rp "Domínio da agenda (ex.: agenda.seusite.com.br): " DOMAIN
+  read -rp "E-mail para entrar no painel: " ADMIN_EMAIL
+  [[ "$DOMAIN" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || { echo "Domínio inválido. Informe sem https:// e sem barras."; exit 1; }
+  [[ "$ADMIN_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || { echo "E-mail inválido."; exit 1; }
+
+  porta_ocupada() { ss -Hltn "sport = :$1" | grep -q .; }
+  APP_PORT=3000
+  while porta_ocupada "$APP_PORT"; do APP_PORT=$((APP_PORT + 1)); done
+  PERFIL=https
+  if porta_ocupada 80 || porta_ocupada 443; then PERFIL=""; fi
+  (umask 077; printf 'DOMAIN=%s\nADMIN_EMAIL=%s\nAPP_PORT=%s\nCOMPOSE_PROFILES=%s\n' "$DOMAIN" "$ADMIN_EMAIL" "$APP_PORT" "$PERFIL" > .env)
+fi
+valor() { sed -n "s/^$1=//p" .env; }
+DOMAIN=$(valor DOMAIN); APP_PORT=$(valor APP_PORT); PERFIL=$(valor COMPOSE_PROFILES)
+
+docker compose up -d --build --wait
+echo
+docker compose logs --no-log-prefix app | grep -A3 "Primeiro acesso" || true
+if [ -n "$PERFIL" ]; then
+  echo "Pronto: https://$DOMAIN  (painel: https://$DOMAIN/admin)"
+  echo "Se não abrir, confira se o DNS do domínio aponta para o IP deste VPS e se as portas 80 e 443 estão liberadas no firewall da Hostinger."
+else
+  echo "Este VPS já tem um servidor web nas portas 80/443, e ele não foi alterado."
+  echo "Aponte https://$DOMAIN nele para http://127.0.0.1:$APP_PORT. Modelo para Nginx: deploy/nginx-exemplo.conf"
+fi

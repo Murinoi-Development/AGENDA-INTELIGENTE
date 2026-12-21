@@ -1,12 +1,25 @@
 import { $, $$, html, raw, render, api, store, fmt, toast, busy, maskPhone, whatsapp, siteUrl, inApp, registerWorker, firstName } from './ui.js';
 import { parseWhen, understood, matches } from './parse.js';
 import { symbol } from './brand.js';
+import { syncReminders } from './reminders.js';
 
 const root = $('#root');
 const S = { info: null, step: 'service', service: null, days: [], date: null, wish: '', start: null, booking: null };
 const PROGRESS = { service: 0.12, when: 0.45, who: 0.75, done: 1, mine: 1, wait: 0.45 };
 
 const mine = () => store.get('bookings') || [];
+/** Busca os horários deste aparelho; `complete` é falso se algum não pôde ser lido. */
+async function loadMine() {
+  const tokens = mine();
+  const results = await Promise.allSettled(tokens.map((t) => api(`/appointments/${t}`)));
+  const gone = tokens.filter((_, i) => results[i].reason?.status === 404);
+  if (gone.length) store.set('bookings', mine().filter((t) => !gone.includes(t)));
+  return { list: results.filter((r) => r.value).map((r) => r.value), complete: !results.some((r) => r.reason && r.reason.status !== 404) };
+}
+async function refreshReminders(ask) {
+  const { list, complete } = await loadMine();
+  if (complete) await syncReminders(list, ask);
+}
 const remember = (token) => store.set('bookings', [...new Set([token, ...mine()])].slice(0, 20));
 
 function shell() {
@@ -82,6 +95,7 @@ const VIEWS = {
       store.set('me', { name: d.name, phone: d.phone });
       remember(S.booking.token);
       go('done');
+      refreshReminders(true);
     });
   },
 
@@ -105,24 +119,22 @@ const VIEWS = {
       if (confirm('Cancelar este horário? Ele será liberado para outra pessoa.')) busy(e.target, async () => {
         S.booking = await api(`/appointments/${a.token}/cancel`, { method: 'POST', body: {} });
         go('done');
+        refreshReminders();
       });
     });
   },
 
   async mine() {
     render($('#view'), html`${back('service', 'Agendar')}<h1>Meus horários</h1><div id="list"><p class="empty">Carregando…</p></div>`);
-    const results = await Promise.allSettled(mine().map((t) => api(`/appointments/${t}`)));
+    const { list, complete } = await loadMine();
     if (S.step !== 'mine') return;
-    const gone = mine().filter((_, i) => results[i].reason?.status === 404);
-    if (gone.length) store.set('bookings', mine().filter((t) => !gone.includes(t)));
-    const offline = results.some((r) => r.reason && r.reason.status !== 404);
-    S.list = results.filter((r) => r.value).map((r) => r.value).sort((a, b) => b.start.localeCompare(a.start));
+    S.list = list.sort((a, b) => b.start.localeCompare(a.start));
     const label = { scheduled: 'Aguardando confirmação', confirmed: 'Confirmado', cancelled: 'Cancelado', done: 'Realizado', no_show: 'Encerrado' };
     render($('#list'), S.list.length ? html`<div class="choices">${S.list.map((a) => html`
       <button class="choice" data-booking="${a.token}"><span class="choice-name">${a.service}</span>
         <span class="choice-text">${fmt.long(a.start)}, às ${fmt.time(a.start)}</span>
         <span class="choice-meta">${label[a.status]}</span></button>`)}</div>`
-      : html`<p class="empty">${offline ? 'Não foi possível carregar. Verifique a internet.' : 'Os horários marcados neste aparelho aparecem aqui.'}</p>`);
+      : html`<p class="empty">${complete ? 'Os horários marcados neste aparelho aparecem aqui.' : 'Não foi possível carregar. Verifique a internet.'}</p>`);
   },
 
   wait() {
@@ -213,6 +225,7 @@ async function init() {
     return;
   }
   shell();
+  refreshReminders();
   const token = new URLSearchParams(location.search).get('a');
   if (token) {
     history.replaceState(null, '', location.pathname);

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { newVapidKeys } from './push.js';
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 
 export const newToken = () => randomBytes(24).toString('base64url');
@@ -70,11 +71,13 @@ export function openDb(path) {
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL,
       service_id INTEGER NOT NULL REFERENCES services(id), preference TEXT NOT NULL DEFAULT '',
       created TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY);
   `);
 
   const put = db.prepare('INSERT OR IGNORE INTO settings VALUES (?, ?)');
   for (const [k, v] of Object.entries(DEFAULTS)) put.run(k, JSON.stringify(v));
   put.run('feed', JSON.stringify(newToken()));
+  put.run('vapid', JSON.stringify(newVapidKeys()));
 
   if (!db.prepare('SELECT 1 FROM services').get()) {
     const add = db.prepare('INSERT INTO services (name, description, duration, return_days) VALUES (?,?,?,?)');

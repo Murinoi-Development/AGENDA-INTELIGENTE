@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { verify, createPublicKey } from 'node:crypto';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { dailyBackup } from '../server/backup.js';
 import { openDb, ensureAdmin } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { daySlots } from '../server/schedule.js';
@@ -10,10 +15,10 @@ import { parseWhen, matches, resolveDate } from '../public/parse.js';
 const NOW = new Date('2027-01-04T11:00:00Z');
 const PASS = 'senha-de-teste';
 
-async function start(t) {
+async function start(t, options = {}) {
   const db = openDb(':memory:');
   ensureAdmin(db, 'a@b.co', PASS);
-  const server = createServer(createApp(db, { now: () => NOW }));
+  const server = createServer(createApp(db, { now: () => NOW, ...options }));
   await new Promise((r) => server.listen(0, r));
   t.after(() => { server.closeAllConnections(); server.close(); db.close(); });
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -146,4 +151,40 @@ test('não serve arquivos fora da pasta pública', async (t) => {
   const { call } = await start(t);
   assert.equal((await call('GET', '/..%2fserver%2fdb.js')).status, 404);
   assert.equal((await call('GET', '/%2e%2e/package.json')).status, 404);
+});
+
+test('avisa o painel com assinatura válida, sem dados pessoais, e limpa inscrição morta', async (t) => {
+  const sent = [];
+  const fetcher = async (url, o) => { sent.push({ url, ...o }); return new Response(null, { status: url.endsWith('morta') ? 410 : 201 }); };
+  const { call, login, db } = await start(t, { fetcher, siteUrl: 'https://agenda.teste' });
+  const admin = await login();
+  assert.equal((await call('POST', '/api/admin/push', { endpoint: 'https://push.teste/x' })).status, 401);
+  assert.equal((await admin('POST', '/push', { endpoint: 'http://inseguro/x' })).status, 400);
+  for (const e of ['viva', 'morta']) await admin('POST', '/push', { endpoint: `https://push.teste/${e}` });
+  await call('POST', '/api/appointments', booking());
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].body, undefined);
+  const [, h, p, s, k] = /^vapid t=([\w-]+)\.([\w-]+)\.([\w-]+), k=([\w-]+)$/.exec(sent[0].headers.Authorization);
+  assert.equal(JSON.parse(Buffer.from(p, 'base64url')).aud, 'https://push.teste');
+  const pt = Buffer.from(k, 'base64url');
+  const key = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: pt.subarray(1, 33).toString('base64url'), y: pt.subarray(33).toString('base64url') } });
+  assert.ok(verify('sha256', Buffer.from(`${h}.${p}`), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(s, 'base64url')));
+  assert.deepEqual(db.prepare('SELECT endpoint FROM push_subs').all().map((x) => x.endpoint), ['https://push.teste/viva']);
+  assert.match((await admin('GET', '/notice')).data.body, /Ana, Avaliação capilar, 05\/01 às 09:00/);
+});
+
+test('backup diário pode ser reaberto e guarda só 14 dias', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agenda-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, 'agenda.db');
+  const db = openDb(path);
+  ensureAdmin(db, 'a@b.co', PASS);
+  let file;
+  for (let i = 0; i < 16; i++) file = dailyBackup(db, path, { now: new Date(NOW.getTime() + i * 864e5) });
+  db.close();
+  assert.equal(readdirSync(join(dir, 'backups')).length, 14);
+  const copy = openDb(file);
+  assert.equal(copy.prepare('SELECT email FROM admins').get().email, 'a@b.co');
+  copy.close();
 });

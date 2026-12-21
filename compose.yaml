@@ -1,0 +1,37 @@
+# Agenda no VPS. Instale com: sudo bash deploy/instalar.sh
+name: agenda
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?rode deploy/instalar.sh}
+      SITE_URL: https://${DOMAIN:?rode deploy/instalar.sh}
+      TRUST_PROXY: "1"
+    volumes: [dados:/app/data]
+    # Só o próprio VPS alcança esta porta; o público entra pelo HTTPS.
+    ports: ["127.0.0.1:${APP_PORT:-3000}:3000"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    logging: { options: { max-size: 10m, max-file: "3" } }
+  # Fica desligado quando o VPS já tem outro servidor web nas portas 80 e 443.
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificados:/data
+    logging: { options: { max-size: 10m, max-file: "3" } }
+volumes:
+  dados:
+  certificados:

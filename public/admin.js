@@ -148,9 +148,16 @@ const VIEWS = {
         <p>Assine este endereço no Google Agenda ou no Calendário do iPhone para ver os atendimentos junto com seus compromissos. Quem tiver o link vê os nomes, então não compartilhe.</p>
         <div class="copy"><input readonly id="feed" aria-label="Endereço do calendário" value="${siteUrl(cfg.feed)}"><button class="secondary" id="copy">Copiar</button></div>
         <button class="link" id="rotate">Gerar outro link e desativar este</button></section>
+      ${!inApp && html`<section><h2>Avisos neste aparelho</h2>
+        <p>Receba um aviso quando alguém agendar, cancelar ou entrar na lista de espera. No iPhone, primeiro adicione o painel à Tela de Início.</p>
+        <button class="secondary" id="push">Ativar avisos</button></section>
+      <section><h2>Cópia de segurança</h2>
+        <p>O servidor guarda uma cópia por dia, por 14 dias. Baixe uma de vez em quando para ter os dados fora dele. O arquivo contém dados das clientes, então guarde em local seguro.</p>
+        <a class="secondary" href="/api/admin/backup" download>Baixar cópia agora</a></section>`}
       <section><h2>Senha</h2><form id="pass"><div class="pair"><label>Senha atual <input type="password" name="current" required autocomplete="current-password"></label>
         <label>Nova senha <input type="password" name="next" required minlength="10" autocomplete="new-password"></label></div><button class="secondary">Trocar senha</button></form></section>
       <button class="secondary" id="logout">Sair do painel</button>`);
+    if (!inApp) setupPush($('#push'));
     maskPhone($('#cfg').elements.phone);
     $('#cfg').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -172,9 +179,36 @@ const VIEWS = {
       e.preventDefault();
       busy($('button', e.target), async () => { await admin('/password', 'POST', Object.fromEntries(new FormData(e.target))); e.target.reset(); toast('Senha trocada.'); });
     });
-    $('#logout').onclick = (e) => busy(e.target, async () => { await admin('/logout', 'POST', {}); store.del('session'); login(); });
+    $('#logout').onclick = (e) => busy(e.target, async () => { await pushOff().catch(() => {}); await admin('/logout', 'POST', {}); store.del('session'); login(); });
   },
 };
+
+// ---------- avisos ----------
+const subscription = async () => (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription();
+async function pushOff() {
+  const sub = await subscription();
+  if (!sub) return;
+  await admin('/push', 'POST', { endpoint: sub.endpoint, remove: true });
+  await sub.unsubscribe();
+}
+async function setupPush(button) {
+  if (!('PushManager' in window) || !('Notification' in window)) {
+    button.disabled = true; button.textContent = 'Este navegador não recebe avisos'; return;
+  }
+  const label = async () => { button.textContent = (await subscription()) ? 'Desativar avisos' : 'Ativar avisos'; };
+  button.onclick = () => busy(button, async () => {
+    if (await subscription()) { await pushOff(); toast('Avisos desativados.'); } else {
+      if (await Notification.requestPermission() !== 'granted') throw new Error('Permita as notificações nas configurações do navegador.');
+      const { key } = await admin('/push');
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      try { await admin('/push', 'POST', { endpoint: sub.endpoint }); } catch (e) { await sub.unsubscribe(); throw e; }
+      toast('Avisos ativados neste aparelho.');
+    }
+    await label();
+  });
+  await label();
+}
 
 function grid(first) {
   const a = S.agenda;

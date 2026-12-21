@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import { extname, join, normalize, sep } from 'node:path';
+import { basename, extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newToken, sha, hashPassword, checkPassword } from './db.js';
 import { daySlots } from './schedule.js';
+import { ring } from './push.js';
 import * as T from './time.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
@@ -38,7 +39,7 @@ export function phoneBR(v) {
   return d;
 }
 
-export function createApp(db, { trustProxy = false, now = () => new Date() } = {}) {
+export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', backup, fetcher } = {}) {
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
@@ -112,9 +113,24 @@ export function createApp(db, { trustProxy = false, now = () => new Date() } = {
     token, client.id, svc.id, name, start, T.addMinutes(start, svc.duration), status, origin, note, localNow());
     return { id: Number(r.lastInsertRowid), token };
   }
-  const byToken = (token) => get(`SELECT a.token, a.start, a.end, a.status, a.booked_name AS name, s.name AS service
+  // ---------- avisos para a profissional ----------
+  let notice = null;
+  function notify(title, body) {
+    notice = { title, body };
+    const keys = setting('vapid');
+    for (const { endpoint } of all('SELECT endpoint FROM push_subs')) {
+      ring(endpoint, keys, siteUrl, fetcher)
+        .then((alive) => { if (!alive) run('DELETE FROM push_subs WHERE endpoint = ?', endpoint); })
+        .catch((e) => console.error('Aviso não entregue:', e.message));
+    }
+  }
+  const when = (start) => `${start.slice(8, 10)}/${start.slice(5, 7)} às ${start.slice(11)}`;
+
+  const byToken = (token) => withInstant(get(`SELECT a.token, a.start, a.end, a.status, a.booked_name AS name, s.name AS service
     FROM appointments a JOIN services s ON s.id = a.service_id WHERE a.token = ?`, token)
-    || fail(404, 'Agendamento não encontrado.');
+    || fail(404, 'Agendamento não encontrado.'));
+  // `at` é o instante exato, usado pelos lembretes do app.
+  const withInstant = (a) => ({ ...a, at: T.toUTC(a.start).toISOString() });
 
   // ---------- calendário (.ics) ----------
   function ics(events, name) {
@@ -176,7 +192,9 @@ export function createApp(db, { trustProxy = false, now = () => new Date() } = {
       if (open >= 3) fail(409, 'Limite de agendamentos em aberto atingido. Fale conosco para marcar mais.');
       return insertAppointment({ svc, client, name, start: body.start, status: 'scheduled', origin: 'online', note }).token;
     });
-    return byToken(token);
+    const a = byToken(token);
+    notify('Novo agendamento', `${a.name}, ${a.service}, ${when(a.start)}`);
+    return a;
   });
   route('GET', '/api/appointments/:token', ({ params }) => byToken(params.token));
   route('POST', '/api/appointments/:token/cancel', ({ params }) => {
@@ -184,6 +202,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date() } = {
     if (!['scheduled', 'confirmed'].includes(a.status) || a.start <= localNow())
       fail(409, 'Este agendamento não pode mais ser cancelado por aqui.');
     run(`UPDATE appointments SET status = 'cancelled' WHERE token = ?`, params.token);
+    notify('Horário cancelado', `${a.name}, ${a.service}, ${when(a.start)}. A vaga abriu.`);
     return byToken(params.token);
   });
   route('GET', '/api/appointments/:token/evento.ics', ({ params }) => {
@@ -197,6 +216,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date() } = {
     if (body.consent !== true) fail(400, 'É preciso autorizar o uso dos dados.');
     run('INSERT INTO waitlist (name, phone, service_id, preference, created) VALUES (?,?,?,?,?)',
       text(body.name, 80, 'nome'), phoneBR(body.phone), service(body.service_id, true).id, text(body.preference, 120), localNow());
+    notify('Lista de espera', `${text(body.name, 80)} quer uma vaga.`);
     return { ok: true };
   });
 
@@ -238,6 +258,17 @@ export function createApp(db, { trustProxy = false, now = () => new Date() } = {
     run('DELETE FROM sessions WHERE admin_id = ? AND hash != ?', admin.id, session.hash);
     return { ok: true };
   });
+
+  adminRoute('GET', '/push', () => ({ key: setting('vapid').public }));
+  adminRoute('POST', '/push', ({ body }) => {
+    const endpoint = text(body.endpoint, 1000, 'endereço do aviso');
+    if (!URL.canParse(endpoint) || new URL(endpoint).protocol !== 'https:') fail(400, 'Endereço de aviso inválido.');
+    if (body.remove === true) run('DELETE FROM push_subs WHERE endpoint = ?', endpoint);
+    else run('INSERT OR IGNORE INTO push_subs VALUES (?)', endpoint);
+    return { ok: true };
+  });
+  adminRoute('GET', '/notice', () => notice ?? { title: 'Agenda', body: 'Há novidades na sua agenda.' });
+  adminRoute('GET', '/backup', () => (backup ? { file: backup() } : fail(404, 'Cópia indisponível.')));
 
   const APPT = `SELECT a.id, a.token, a.start, a.end, a.status, a.origin, a.note, a.booked_name, a.client_id, a.service_id,
     c.name, c.phone, s.name AS service FROM appointments a
@@ -435,7 +466,11 @@ export function createApp(db, { trustProxy = false, now = () => new Date() } = {
       }
       const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {};
       const out = r.handler({ params: match.groups ?? {}, query: url.searchParams, body, session, ip, isApp, secure, res });
-      if (out.ics) {
+      if (out.file) {
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Disposition', `attachment; filename="${basename(out.file)}"`);
+        res.end(await readFile(out.file));
+      } else if (out.ics) {
         res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
         res.end(out.ics);
       } else {
