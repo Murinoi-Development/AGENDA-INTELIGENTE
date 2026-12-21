@@ -15,12 +15,12 @@ button { cursor: pointer; background: none; border: 0; } button:disabled { opaci
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .empty, .hint { color: var(--soft); } .empty { padding: .75rem 0; }
 
-input, select, textarea { width: 100%; min-height: 48px; padding: .65rem .85rem; background: var(--paper); border: 1px solid #8b937e; border-radius: 10px; }
+input, select, textarea { width: 100%; min-width: 0; min-height: 48px; padding: .65rem .85rem; background: var(--paper); border: 1px solid #8b937e; border-radius: 10px; }
 textarea { display: block; resize: vertical; }
 label { display: grid; gap: .3rem; font-weight: 550; min-width: 0; } label input, label textarea, label select { font-weight: 400; } label small { color: var(--soft); font-weight: 400; font-size: .875rem; }
 form { display: grid; gap: 1rem; }
 .check { grid-template-columns: 24px 1fr; gap: .7rem; font-weight: 400; align-items: start; } .check input { width: 22px; min-height: 22px; accent-color: var(--moss); margin-top: 1px; }
-.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 1rem .75rem; align-items: end; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 1rem .75rem; align-items: end; }
 .primary, .secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: .6rem 1.2rem; border-radius: 10px; font-weight: 600; text-decoration: none; text-align: center; }
 .primary { background: var(--moss); color: #fff; } .primary:hover { background: #343d2a; }
 .secondary { border: 1px solid #8b937e; color: var(--ink); background: var(--paper); } .secondary:hover { border-color: var(--moss); background: var(--mist); }
