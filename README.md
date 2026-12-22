@@ -87,7 +87,7 @@ Para testar no emulador sem publicar, deixe `npm start` rodando na pasta do proj
 
 Para abrir direto pelos programas, rode antes `npm ci` e `npm run sync`:
 
-- Android Studio: pasta `mobile/android`. Se aparecer "Module not specified", escolha Java 21 em **Settings > Build, Execution, Deployment > Build Tools > Gradle > Gradle JDK** e use **File > Sync Project with Gradle Files**; o Gradle do projeto não aceita Java 25
+- Android Studio: pasta `mobile/android`. Se aparecer "Module not specified", use **File > Sync Project with Gradle Files** e espere terminar antes do Run
 - Xcode: `mobile/ios/App/Agenda Inteligente.xcodeproj`. O `App.xcodeproj` ao lado é só um atalho que o Capacitor exige; não apague.
 
 Mudou algo em `public/`? Rode o mesmo comando para atualizar o app.
