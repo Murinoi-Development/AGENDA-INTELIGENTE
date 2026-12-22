@@ -86,7 +86,7 @@ Se a GPU desligar, o espelho some sozinho para as clientes e a agenda segue norm
 3. O cabelo atual da cliente é retirado, para não influenciar o corte novo.
 4. O corte é recriado em várias versões. As que alteram o rosto são descartadas, e fica a mais parecida em forma e comprimento.
 5. A cor é acertada em uma etapa própria, com os tons medidos no exemplo: cada um no lugar certo da cabeça, como uma mecha clara de um lado só.
-6. Rosto, roupa e fundo voltam da foto real, com luz e posição ajustadas.
+6. Rosto, roupa e fundo voltam da foto real, com luz e posição ajustadas. Olhos, sobrancelhas, nariz e boca são localizados na foto de hoje e nunca vêm da IA, a não ser onde o cabelo os escondia.
 
 Depois, a cliente escolhe uma das opções e pode pedir mudanças por escrito. A IA traduz o pedido em instrução e recusa o que não for cabelo. A montagem parte sempre da foto real, então vários ajustes seguidos não desgastam o rosto. Cada ajuste conta no limite diário.
 

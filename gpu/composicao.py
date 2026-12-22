@@ -81,6 +81,32 @@ def acima_dos_olhos(classes, altura):
     return faixa
 
 
+SOBRANCELHAS = (70, 63, 105, 66, 107, 55, 65, 52, 53, 46), (336, 296, 334, 293, 300, 285, 295, 282, 283, 276)
+OLHOS = (33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246), (263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466)
+
+
+def area_dos_tracos(pontos, formato):
+    """Do queixo ao alto das sobrancelhas, pelos 468 pontos do rosto: o que faz a cliente ser ela.
+
+    Devolve a área e, à parte, cada olho e cada sobrancelha.
+    """
+    pontos = np.asarray(pontos, np.float32)
+    cima = pontos[10] - pontos[152]  # do queixo para a testa, mesmo com a cabeça inclinada
+    altura = float(np.linalg.norm(cima))
+    subida = pontos @ (cima / altura)
+    ate = subida[list(sum(SOBRANCELHAS, ()))].max() + 0.02 * altura
+    # Leva os pontos da testa até a altura das sobrancelhas, para as têmporas entrarem na área.
+    baixados = pontos - np.maximum(subida - ate, 0)[:, None] * (cima / altura)
+
+    def preencher(p):
+        area = np.zeros(formato, np.uint8)
+        cv2.fillConvexPoly(area, cv2.convexHull(np.round(p).astype(np.int32)), 1)
+        return area > 0
+
+    folga = max(1, round(0.02 * altura))
+    return preencher(baixados), [dilatar(preencher(pontos[list(p)]), folga) for p in SOBRANCELHAS + OLHOS]
+
+
 def _lab(rgb):
     return cv2.cvtColor(rgb.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
 
@@ -294,10 +320,14 @@ def conferir_rosto(original, gerada, classes_o, classes_g, raio):
         raise RostoAlterado(f"traços alterados ({semelhanca:.2f})")
 
 
-def compor(original, gerada, classes_o, classes_g, sem_cabelo=False):
+def _juntar(tracos, formato):
+    return np.any(tracos[1], axis=0) if tracos is not None else np.zeros(formato, bool)
+
+
+def compor(original, gerada, classes_o, classes_g, sem_cabelo=False, tracos=None):
     """Junta o cabelo novo à foto real. Devolve a imagem e a máscara do cabelo novo.
 
-    Com `sem_cabelo`, confere a etapa que retira o cabelo atual.
+    Com `sem_cabelo`, confere a etapa que retira o cabelo atual. `tracos` (de `area_dos_tracos`) é o que vem sempre da foto real.
     """
     gerada, classes_g, valida = alinhar(original, gerada, classes_o, classes_g)
     gerada = igualar_luz(original, gerada, classes_o, classes_g)
@@ -312,10 +342,22 @@ def compor(original, gerada, classes_o, classes_g, sem_cabelo=False):
             raise RostoAlterado("cabelo atual não saiu por completo")
     elif depois.mean() < 0.005:
         raise RostoAlterado("cabelo não encontrado na versão gerada")
-    pele = erodir((classes_o == ROSTO) & ~depois, 2 * raio)
+    pele = classes_o == ROSTO
+    if tracos is not None:
+        area, partes = tracos
+        pele = pele | (area & ~antes)  # inclui óculos e olhos que o segmentador não chama de pele
+    pele = erodir(pele & ~depois, 2 * raio)
+    if tracos is not None:
+        # Olho ou sobrancelha vem inteiro da foto real, para não emendar duas metades, salvo se a franja antiga o escondia.
+        for parte in partes:
+            if (parte & antes).sum() < 0.6 * parte.sum():
+                pele |= parte & ~dilatar(depois, raio)
     # Fios finos da franja antiga passam despercebidos na máscara: a testa vem da versão nova.
-    testa = acima_dos_olhos(classes_o, 0.72) & dilatar(classes_o == ROSTO, raio)
-    pele &= ~testa
+    # O cabelo cobre as laterais e estreita o rosto visível; por isso a altura vem dos traços, e não da largura.
+    testa = acima_dos_olhos(classes_o, 1.1 if tracos is None else 0.5) & dilatar(classes_o == ROSTO, raio)
+    if tracos is not None:
+        testa &= ~area
+    pele &= ~testa | _juntar(tracos, classes_o.shape)
     muda = (dilatar(antes | depois, 3 * raio) | testa) & ~pele & erodir(valida, raio)
     peso = cv2.GaussianBlur(muda.astype(np.float32), (0, 0), raio)[..., None]
     # Folga maior no cabelo antigo, com borda bem suave: não sobram fios soltos nem contorno no fundo.

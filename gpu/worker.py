@@ -3,6 +3,7 @@
 As fotos ficam apenas na memória. Nada é gravado em disco nem registrado em log.
 """
 import base64
+import functools
 import io
 import json
 import os
@@ -17,7 +18,7 @@ import urllib.request
 import numpy as np
 from PIL import Image
 
-from composicao import (CABELO, FUNDO, ROSTO, MapaCor, RostoAlterado, compor, comprimento, dilatar, isolar_exemplo,
+from composicao import (CABELO, FUNDO, ROSTO, MapaCor, RostoAlterado, area_dos_tracos, compor, comprimento, dilatar, isolar_exemplo,
                         limites, limpar_cabelo, maior_parte, recorte_cabeca)
 
 URL = os.environ.get("AGENDA_URL", "").rstrip("/")
@@ -28,6 +29,7 @@ ACELERADOR_ARQUIVO = "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensor
 COMPARADOR = "facebook/dinov2-base"
 VERSOES = int(os.environ.get("VERSOES", "3"))
 SEGMENTADOR = os.environ.get("SEGMENTADOR", "segmentador.tflite")
+PONTOS = os.environ.get("PONTOS", "rosto.task")
 RETIRAR = (
     "Remove all the hair from the head of the person in Picture 1: completely bald, clean shaven smooth scalp with natural skin tone, natural head shape. "
     "Remove every strand over the forehead, ears, neck, shoulders and clothes, and naturally reveal the forehead, ears, neck, clothes and background behind it. "
@@ -99,6 +101,26 @@ def abrir_segmentador(caminho=SEGMENTADOR):
         return np.squeeze(seg.segment(imagem).category_mask.numpy_view()).copy()
 
     return segmentar
+
+
+@functools.cache
+def _abrir_pontos():
+    from mediapipe.tasks.python import BaseOptions, vision
+
+    return vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(base_options=BaseOptions(model_asset_path=PONTOS)))
+
+
+def achar_tracos(rgb):
+    """Área dos olhos, sobrancelhas, nariz e boca, ou None se os pontos do rosto não forem encontrados."""
+    if not os.path.exists(PONTOS):
+        return None
+    import mediapipe as mp
+
+    rostos = _abrir_pontos().detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))).face_landmarks
+    if not rostos:
+        return None
+    h, w = rgb.shape[:2]
+    return area_dos_tracos([(p.x * w, p.y * h) for p in rostos[0]], (h, w))
 
 
 class Motor:
@@ -230,12 +252,13 @@ class Cliente:
         self.trabalho = ajustar(Image.fromarray(foto[y0:y1, x0:x1]))
         self.base = np.asarray(self.trabalho)
         self.classes = segmentar(self.base)
+        self.tracos = achar_tracos(self.base)
 
     def _gerar(self, imagens, instrucao, semente, modo):
         """Devolve a foto montada e a máscara do cabelo, ou None se o rosto tiver mudado."""
         gerada = np.asarray(self.motor.gerar(imagens, instrucao, semente, modo).resize(self.trabalho.size, Image.LANCZOS))
         try:
-            return compor(self.base, gerada, self.classes, self.segmentar(gerada))
+            return compor(self.base, gerada, self.classes, self.segmentar(gerada), tracos=self.tracos)
         except RostoAlterado as e:
             self.recusas.append(f"descartada ({len(imagens)} foto(s), {modo}): {e}")
             print(self.recusas[-1], flush=True)
@@ -299,7 +322,7 @@ class Caso(Cliente):
         for semente in range(3):
             limpa = np.asarray(self.motor.gerar([self.trabalho], RETIRAR, semente, "rapido").resize(self.trabalho.size, Image.LANCZOS))
             try:
-                pronta, _ = compor(self.base, limpa, self.classes, self.segmentar(limpa), sem_cabelo=True)
+                pronta, _ = compor(self.base, limpa, self.classes, self.segmentar(limpa), sem_cabelo=True, tracos=self.tracos)
             except RostoAlterado as e:
                 print(f"retirada {semente + 1} descartada: {e}", flush=True)
                 continue
