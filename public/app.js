@@ -277,6 +277,9 @@ root.addEventListener('click', (e) => {
 });
 
 async function init() {
+  // No app, quem já entrou como profissional abre direto no painel. "Ver como cliente" vem com ?site.
+  const query = new URLSearchParams(location.search);
+  if (inApp && store.get('session') && !query.has('site') && !query.has('a')) { location.replace('./admin.html'); return; }
   try {
     S.info = await api('/info');
   } catch (e) {

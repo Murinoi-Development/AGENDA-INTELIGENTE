@@ -18,5 +18,8 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^8.7.1"
+  },
+  "agenda": {
+    "url": "https://murinoi.com/agenda"
   }
 }

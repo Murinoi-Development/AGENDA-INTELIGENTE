@@ -73,19 +73,19 @@ sudo docker compose start app
 
 ## Apps Android e iOS
 
-O site já pode ser instalado pelo navegador ("Adicionar à tela inicial"). Para gerar os apps, publique o site com HTTPS e rode:
+O site já pode ser instalado pelo navegador ("Adicionar à tela inicial"). Para gerar os apps, publique o site com HTTPS, confira o endereço em `agenda.url` no arquivo `mobile/package.json` e rode:
 
 ```bash
 cd mobile
 npm ci
-API_URL=https://agenda.seudominio.com.br npm run android
+npm run android
 ```
 
 Isso abre o projeto **Agenda Inteligente** no Android Studio. Em um Mac, troque `android` por `ios` para abrir no Xcode. Depois é só apertar Run. No Xcode, para usar um iPhone de verdade, escolha antes sua conta em **Signing & Capabilities**.
 
 Para testar no emulador sem publicar, deixe `npm start` rodando na pasta do projeto e, em outro terminal, rode `npm run android:teste` em `mobile`. Essa versão só serve para teste.
 
-Para abrir direto pelos programas, rode antes `npm ci` e `API_URL=... npm run sync`:
+Para abrir direto pelos programas, rode antes `npm ci` e `npm run sync`:
 
 - Android Studio: pasta `mobile/android`
 - Xcode: `mobile/ios/App/Agenda Inteligente.xcodeproj`. O `App.xcodeproj` ao lado é só um atalho que o Capacitor exige; não apague.

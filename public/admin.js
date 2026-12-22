@@ -167,7 +167,7 @@ const VIEWS = {
         <a class="secondary" href="${siteUrl('/api/admin/backup')}" download>Baixar cópia agora</a></section>`}
       <section><h2>Senha</h2><form id="pass"><div class="pair"><label>Senha atual <input type="password" name="current" required autocomplete="current-password"></label>
         <label>Nova senha <input type="password" name="next" required minlength="10" autocomplete="new-password"></label></div><button class="secondary">Trocar senha</button></form></section>
-      <button class="secondary" id="logout">Sair do painel</button>`);
+      <div class="actions"><a class="secondary" href="${inApp ? './index.html?site' : './'}">Ver como cliente</a><button class="secondary" id="logout">Sair do painel</button></div>`);
     if (!inApp) setupPush($('#push'));
     maskPhone($('#cfg').elements.phone);
     $('#cfg').addEventListener('submit', (e) => {

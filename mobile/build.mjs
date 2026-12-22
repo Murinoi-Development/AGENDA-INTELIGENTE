@@ -1,11 +1,13 @@
 // Copia o site para dentro do app, aponta para o servidor de API_URL e atualiza os projetos nativos.
-// Uso: API_URL=https://agenda.seudominio.com.br node build.mjs [android|ios]
+// O endereço padrão fica em package.json (agenda.url); API_URL troca só nesta vez.
+// Uso: node build.mjs [android|ios]
 import { cpSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const platform = process.argv[2];
-const url = (process.env.API_URL || '').replace(/\/+$/, '');
+const saved = JSON.parse(readFileSync(new URL('package.json', import.meta.url))).agenda?.url;
+const url = (process.env.API_URL || saved || '').replace(/\/+$/, '');
 const secure = /^https:\/\/[^/?#]+(\/[\w-]+)?$/.test(url);
 // Endereços da rede local, só para testar a versão de depuração do Android sem publicar o site.
 const local = platform === 'android' && /^http:\/\/(10|127|192\.168|172\.(1[6-9]|2\d|3[01]))\.[\d.]+(:\d+)?$/.test(url);
