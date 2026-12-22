@@ -4,7 +4,7 @@ Fica separada do espelho: usa uma placa pequena, bem mais barata, e uma nunca de
 """
 import modal
 
-GPU = "L4"  # 24 GB: cérebro, ouvido e folga
+GPU = ["L4", "A10"]  # 24 GB: cérebro, ouvido e folga. Se faltar L4 na Modal, usa a A10
 CEREBRO = "qwen2.5:7b"  # para comparar: llama3.1:8b
 OLLAMA = "https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-linux-amd64.tar.zst"
 SOMA = "48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99"
@@ -18,7 +18,7 @@ imagem = (
     .run_commands(f"curl -fsSLo /tmp/o.tar.zst {OLLAMA} && echo '{SOMA}  /tmp/o.tar.zst' | sha256sum -c && tar --zstd -xf /tmp/o.tar.zst -C /usr && rm /tmp/o.tar.zst")
     .pip_install_from_requirements("requirements-voz.txt")
     # Os modelos vão dentro da imagem: nada para baixar na hora de conversar.
-    .env({"OLLAMA_MODELS": "/cerebro", "CEREBRO": CEREBRO, "OUVIDO": "/ouvido", "BOCA": "/vozes/voz.onnx", "PYTHONUNBUFFERED": "1",
+    .env({"OLLAMA_MODELS": "/cerebro", "CEREBRO": CEREBRO, "OUVIDO": "/ouvido", "BOCA": "/vozes/voz.onnx", "PYTHONUNBUFFERED": "1", "CEREBRO_LOCAL": "/tmp/cerebro",
           "LD_LIBRARY_PATH": f"{BIBLIOTECAS}/cublas/lib:{BIBLIOTECAS}/cudnn/lib"})
     .run_commands(f"mkdir -p /vozes && curl -fsSLo /vozes/voz.onnx {VOZ} && curl -fsSLo /vozes/voz.onnx.json {VOZ}.json")
     .run_commands("python -c \"from faster_whisper import download_model; download_model('large-v3-turbo', output_dir='/ouvido')\"")
@@ -27,7 +27,7 @@ imagem = (
 )
 
 
-@app.function(image=imagem, gpu=GPU, timeout=900, scaledown_window=2, max_containers=1)
+@app.function(image=imagem, gpu=GPU, cpu=4, memory=12288, timeout=600, scaledown_window=2, max_containers=1)
 def provar():
     """Se falhar, a versão nova não é publicada."""
     import voz
@@ -37,10 +37,11 @@ def provar():
 
 @app.local_entrypoint()
 def testar():
-    print("\n".join(provar.remote()))
+    provar.remote()
+    print("PROVA APROVADA")  # ligar-voz.sh só publica se encontrar esta linha
 
 
-@app.cls(image=imagem, gpu=GPU, max_containers=1, scaledown_window=120, startup_timeout=600, timeout=300)
+@app.cls(image=imagem, gpu=GPU, cpu=4, memory=12288, max_containers=1, scaledown_window=120, startup_timeout=600, timeout=300)
 @modal.concurrent(max_inputs=8)
 class Voz:
     @modal.enter()
