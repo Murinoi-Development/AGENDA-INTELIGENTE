@@ -27,6 +27,12 @@ const DEFAULTS = {
   },
   hours: { 0: [], 1: week, 2: week, 3: week, 4: week, 5: week, 6: [] },
   mirror: { enabled: false, daily: 40, key: '' },
+  // Despesas e pró-labore começam zerados: sem eles, não há preço sugerido. Os comprimentos são um ponto de partida.
+  pricing: {
+    monthly_cents: 0, income_cents: 0, hours: 0, tax: 0, margin: 20, fees: { pix: 0, cash: 0, debit: 0, credit: 0 },
+    sizes: [{ name: 'Curto', pct: 0, minutes: 0 }, { name: 'Médio', pct: 20, minutes: 15 },
+      { name: 'Longo', pct: 40, minutes: 30 }, { name: 'Muito longo', pct: 60, minutes: 45 }],
+  },
   rules: { step: 30, buffer: 10, leadHours: 3, horizonDays: 45 },
 };
 // Exemplos para começar; nomes, durações e preços se ajustam no painel.
@@ -72,8 +78,37 @@ export function openDb(path) {
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL,
       service_id INTEGER NOT NULL REFERENCES services(id), preference TEXT NOT NULL DEFAULT '',
       created TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS appointment_items (
+      id INTEGER PRIMARY KEY, appointment_id INTEGER NOT NULL REFERENCES appointments(id) ON DELETE CASCADE,
+      service_id INTEGER NOT NULL REFERENCES services(id), name TEXT NOT NULL, duration INTEGER NOT NULL,
+      price_cents INTEGER, cost_cents INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS item_appt ON appointment_items(appointment_id);
+    -- Se a cliente pedir exclusão, o valor recebido fica no caixa sem ligação com ela.
+    CREATE TABLE IF NOT EXISTS payments (
+      id INTEGER PRIMARY KEY, appointment_id INTEGER REFERENCES appointments(id) ON DELETE SET NULL,
+      at TEXT NOT NULL, method TEXT NOT NULL CHECK (method IN ('pix','cash','debit','credit')),
+      amount_cents INTEGER NOT NULL, fee_cents INTEGER NOT NULL DEFAULT 0, label TEXT NOT NULL DEFAULT '');
+    CREATE INDEX IF NOT EXISTS pay_at ON payments(at);
+    CREATE INDEX IF NOT EXISTS pay_appt ON payments(appointment_id);
     CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY);
   `);
+
+  // Bancos de versões anteriores ganham as colunas novas sem perder nada.
+  const column = (table, name, type) => {
+    if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  };
+  column('services', 'category', `TEXT NOT NULL DEFAULT ''`);
+  column('services', 'cost_cents', 'INTEGER NOT NULL DEFAULT 0');
+  column('services', 'sized', 'INTEGER NOT NULL DEFAULT 0');
+  column('appointments', 'size', `TEXT NOT NULL DEFAULT ''`);
+  column('appointments', 'price_cents', 'INTEGER');
+  column('appointments', 'started', 'TEXT');
+  column('appointments', 'finished', 'TEXT');
+  column('appointments', 'record', `TEXT NOT NULL DEFAULT ''`);
+  db.exec(`INSERT INTO appointment_items (appointment_id, service_id, name, duration)
+    SELECT a.id, s.id, s.name, CAST((julianday(a.end) - julianday(a.start)) * 1440 + 0.5 AS INTEGER)
+    FROM appointments a JOIN services s ON s.id = a.service_id
+    WHERE NOT EXISTS (SELECT 1 FROM appointment_items i WHERE i.appointment_id = a.id)`);
 
   const put = db.prepare('INSERT OR IGNORE INTO settings VALUES (?, ?)');
   for (const [k, v] of Object.entries(DEFAULTS)) put.run(k, JSON.stringify(v));

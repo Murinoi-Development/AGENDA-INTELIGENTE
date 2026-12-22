@@ -17,15 +17,19 @@ Na primeira execução, o terminal mostra o e-mail e a senha do painel. Para def
 
 ## O que ela faz
 
-- **Entende português:** a cliente escreve "sexta à tarde" e vê só o que serve. No painel, "Ana sexta 14h retorno" já preenche o atendimento.
-- **Sugere horários** que encostam em outros atendimentos e evitam buracos inúteis.
-- **Impede horário duplo**, mesmo com dois pedidos ao mesmo tempo.
-- **Radar:** pedidos a confirmar, clientes na época de voltar e lista de espera. Ao cancelar, mostra quem combina com a vaga.
+- **Entende português:** a cliente escreve "sexta à tarde" e vê só o que serve. No painel, "Ana sexta 14h corte e escova longo" já preenche o atendimento.
+- **Combina procedimentos** no mesmo horário. Tempo e preço somam sozinhos e podem variar com o comprimento do cabelo.
+- **Sugere horários** que encostam em outros atendimentos e impede horário duplo, mesmo com dois pedidos ao mesmo tempo.
+- **Remarca fácil:** no painel, arraste o atendimento (no celular, segure e arraste). A cliente também troca o próprio horário pelo site ou app.
+- **Forma o preço:** com suas despesas, horas, taxas e material, mostra o preço mínimo, o sugerido e a margem de cada procedimento.
+- **Acompanha o atendimento:** iniciar, registrar o que foi feito, receber em uma ou mais formas e já marcar a próxima visita.
+- **Caixa:** recebido por dia, semana ou mês, taxas, material, o que mais rendeu e quem ficou devendo.
+- **Radar:** pedidos a confirmar, atendimentos por concluir, clientes na época de voltar e lista de espera. Ao cancelar, mostra quem combina com a vaga.
 - **Espelho de IA:** a cliente mostra um exemplo, envia a foto de hoje e vê aquele cabelo nela antes de agendar. Ela escolhe entre as opções e pede ajustes por escrito, como "franja mais curta". Exige uma máquina com GPU; veja [gpu/README.md](gpu/README.md).
 - **WhatsApp:** abre a conversa com a mensagem pronta. O envio é feito por você, sem custo de API.
 - **Calendário:** link para assinar a agenda no Google Agenda ou no iPhone.
 
-Os serviços e horários iniciais são exemplos. Ajuste em **Ajustes** antes de divulgar.
+Os procedimentos, horários e acréscimos por comprimento iniciais são exemplos. Ajuste em **Serviços** e **Ajustes** antes de divulgar.
 
 ## Publicar no VPS (Hostinger)
 

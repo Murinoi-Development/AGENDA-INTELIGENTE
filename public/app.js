@@ -2,10 +2,11 @@ import { $, $$, html, raw, render, api, store, fmt, toast, busy, maskPhone, what
 import { parseWhen, understood, matches } from './parse.js';
 import { symbol } from './brand.js';
 import { syncReminders } from './reminders.js';
+import { quote } from './pricing.js';
 import { mirrorView, leaveMirror } from './mirror.js';
 
 const root = $('#root');
-const S = { info: null, step: 'service', service: null, days: [], date: null, wish: '', start: null, booking: null };
+const S = { info: null, step: 'service', picked: [], size: '', moving: null, days: [], date: null, wish: '', start: null, booking: null };
 const PROGRESS = { service: 0.12, when: 0.45, who: 0.75, done: 1, mine: 1, wait: 0.45, mirror: 0.3 };
 
 const mine = () => store.get('bookings') || [];
@@ -22,6 +23,12 @@ async function refreshReminders(ask) {
   if (complete) await syncReminders(list, ask);
 }
 const remember = (token) => store.set('bookings', [...new Set([token, ...mine()])].slice(0, 20));
+
+const chosen = () => S.picked.map((id) => S.info.services.find((s) => s.id === id));
+const sized = () => S.info.sizes.length > 0 && chosen().some((s) => s.sized);
+const total = () => quote(chosen(), sized() ? S.info.sizes.find((x) => x.name === S.size) : undefined);
+const names = () => (S.moving ? S.moving.service : chosen().map((s) => s.name).join(' + '));
+const price = (c) => (c == null ? 'valor a combinar' : fmt.money(c));
 
 function shell() {
   const b = S.info.business;
@@ -57,20 +64,22 @@ const VIEWS = {
       ${S.look && html`<p class="summary">Agora escolha o serviço para chegar nesse visual.</p>`}
       ${S.info.mirror && html`<button class="mirror-card" data-go="mirror"><span class="choice-name">Veja o cabelo dos sonhos em você</span>
         <span>Mostre um exemplo, envie sua foto e veja o resultado.</span></button>`}
-      <div class="choices">${S.info.services.map((s) => html`
-        <button class="choice" data-service="${s.id}">
+      ${[...Map.groupBy ? Map.groupBy(S.info.services, (s) => s.category) : S.info.services.reduce((m, s) => m.set(s.category, [...(m.get(s.category) ?? []), s]), new Map())].map(([category, list]) => html`
+        ${category && html`<h2 class="group">${category}</h2>`}<div class="choices">${list.map((s) => html`
+        <button class="choice" data-service="${s.id}" aria-pressed="${S.picked.includes(s.id)}">
           <span class="choice-name">${s.name}</span>
           <span class="choice-text">${s.description}</span>
-          <span class="choice-meta">${fmt.duration(s.duration)}${s.price_cents != null && ` · ${fmt.money(s.price_cents)}`}</span>
-        </button>`)}
-        ${!S.info.services.length && html`<p class="empty">A agenda online está fechada no momento.</p>`}
-      </div>`);
+          <span class="choice-meta">${fmt.duration(s.duration)}${s.price_cents != null && ` · ${s.sized ? 'desde ' : ''}${fmt.money(s.price_cents)}`}</span>
+        </button>`)}</div>`)}
+      ${!S.info.services.length && html`<p class="empty">A agenda online está fechada no momento.</p>`}
+      <div id="cart"></div>`);
+    cart();
   },
 
   when() {
     render($('#view'), html`
-      ${back('service', S.service.name)}
-      <h1>Quando fica bom para você?</h1>
+      ${S.moving ? back('done', 'Manter o horário atual') : back('service', names())}
+      <h1>${S.moving ? 'Para quando você quer mudar?' : 'Quando fica bom para você?'}</h1>
       <label class="wish"><span class="sr">Descreva quando prefere</span>
         <input id="wish" type="text" autocomplete="off" enterkeyhint="search" placeholder="Escreva do seu jeito: sexta à tarde" value="${S.wish}"></label>
       <div id="slots"></div>`);
@@ -83,7 +92,7 @@ const VIEWS = {
     render($('#view'), html`
       ${back('when', 'Trocar horário')}
       <h1>Falta só o seu contato</h1>
-      <p class="summary"><strong>${S.service.name}</strong><br>${fmt.long(S.start)}, às ${fmt.time(S.start)}</p>
+      <p class="summary"><strong>${names()}</strong><br>${fmt.long(S.start)}, às ${fmt.time(S.start)}<br>${fmt.duration(total().duration)} · ${price(total().price_cents)}</p>
       <form id="who">${contact(me)}
         <label>Quer adiantar algo? <small>opcional</small>
           <textarea name="note" rows="2" maxlength="500" placeholder="Detalhes de saúde podem ficar para a consulta.">${S.look && 'Fiz a simulação no espelho e vou mostrar a foto de exemplo no dia.'}</textarea></label>
@@ -92,14 +101,14 @@ const VIEWS = {
       </form>`);
     onSubmit($('#who'), async (d) => {
       try {
-        S.booking = await api('/appointments', { method: 'POST', body: { ...d, service_id: S.service.id, start: S.start } });
+        S.booking = await api('/appointments', { method: 'POST', body: { ...d, services: S.picked, size: sized() ? S.size : '', start: S.start } });
       } catch (e) {
         if (e.status === 409) { await loadDays(); go('when'); }
         throw e;
       }
       store.set('me', { name: d.name, phone: d.phone });
       remember(S.booking.token);
-      S.look = null;
+      Object.assign(S, { look: null, picked: [], size: '' });
       go('done');
       refreshReminders(true);
     });
@@ -113,14 +122,15 @@ const VIEWS = {
     render($('#view'), html`
       ${back('mine', 'Meus horários')}
       <h1>${title}</h1>
-      <p class="summary"><strong>${a.service}</strong><br>${fmt.long(a.start)}, às ${fmt.time(a.start)}${b.address && html`<br>${b.address}`}</p>
+      <p class="summary"><strong>${a.service}</strong><br>${fmt.long(a.start)}, às ${fmt.time(a.start)}${a.price_cents != null && html`<br>${fmt.money(a.price_cents)}`}${b.address && html`<br>${b.address}`}</p>
       ${a.status === 'scheduled' && html`<p>A confirmação será enviada pelo WhatsApp. Este aparelho guarda o agendamento em Meus horários.</p>`}
       <div class="stack">
         ${active && html`<a class="primary" target="_blank" rel="noopener" href="${siteUrl(`/api/appointments/${a.token}/evento.ics`)}">Pôr no meu calendário</a>`}
         ${b.phone && html`<a class="secondary" target="_blank" rel="noopener" href="${whatsapp(b.phone, `Olá! Sobre meu horário de ${a.service} em ${fmt.short(a.start)} às ${fmt.time(a.start)}:`)}">Falar no WhatsApp</a>`}
-        ${active && html`<button class="secondary" id="cancel">Cancelar horário</button>`}
+        ${active && html`<button class="secondary" id="move">Trocar dia ou horário</button><button class="secondary" id="cancel">Cancelar horário</button>`}
         ${!active && html`<button class="primary" data-go="service">Agendar outro horário</button>`}
       </div>`);
+    $('#move')?.addEventListener('click', (e) => busy(e.target, async () => { S.moving = a; S.wish = ''; S.date = null; await loadDays(); go('when'); }));
     $('#cancel')?.addEventListener('click', (e) => {
       if (confirm('Cancelar este horário? Ele será liberado para outra pessoa.')) busy(e.target, async () => {
         S.booking = await api(`/appointments/${a.token}/cancel`, { method: 'POST', body: {} });
@@ -158,12 +168,23 @@ const VIEWS = {
         <button class="primary">Entrar na lista de espera</button>
       </form>`);
     onSubmit($('#waitform'), async (d) => {
-      await api('/waitlist', { method: 'POST', body: { ...d, service_id: S.service.id } });
+      await api('/waitlist', { method: 'POST', body: { ...d, service_id: S.picked[0] } });
       toast('Pronto! Você está na lista de espera.');
       go('service');
     });
   },
 };
+
+/** Barra com o total, que aparece quando há algo escolhido. */
+function cart() {
+  document.querySelectorAll('[data-service]').forEach((b) => b.setAttribute('aria-pressed', S.picked.includes(+b.dataset.service)));
+  const q = total(), n = S.picked.length;
+  render($('#cart'), n > 0 && html`${sized() && html`<fieldset class="lengths"><legend>Qual o comprimento do seu cabelo?</legend><div class="chips">${S.info.sizes.map((x) => html`
+      <label class="chip"><input type="radio" name="size" value="${x.name}" ${x.name === S.size && 'checked'}><span>${x.name}</span></label>`)}</div></fieldset>`}
+    <div class="bar"><p role="status"><b>${n === 1 ? '1 procedimento' : `${n} procedimentos`}</b><span>${sized() && !S.size ? 'Escolha o comprimento' : `${fmt.duration(q.duration)} · ${price(q.price_cents)}`}</span></p>
+      <button class="primary" data-next ${sized() && !S.size && 'disabled'}>Ver horários</button></div>`);
+  document.querySelectorAll('[name=size]').forEach((r) => { r.onchange = () => { S.size = r.value; cart(); $('[name=size]:checked').focus(); }; });
+}
 
 const contact = (me) => html`
   <label>Seu nome <input name="name" required maxlength="80" autocomplete="name" value="${me.name}"></label>
@@ -188,7 +209,7 @@ function slots() {
   if (!open.some((d) => d.date === S.date)) S.date = open[0]?.date ?? null;
   const hint = S.wish.trim() && !filtering
     ? html`<p class="hint">Tente um dia ou período, como “terça de manhã” ou “dia 15”.</p>` : '';
-  const waitButton = html`<button class="link" data-go="wait">Nenhum serve? Entrar na lista de espera</button>`;
+  const waitButton = !S.moving && html`<button class="link" data-go="wait">Nenhum serve? Entrar na lista de espera</button>`;
   if (!open.length) {
     render($('#slots'), html`${hint}<p class="empty">Não há horário livre ${filtering ? 'para esse pedido' : 'nos próximos dias'}.</p>${waitButton}`);
     return;
@@ -209,19 +230,32 @@ function slots() {
     ${waitButton}`);
   $('.days').scrollLeft = strip;
 }
+async function moveTo(start) {
+  if (!confirm(`Mudar para ${fmt.long(start)}, às ${fmt.time(start)}?`)) return;
+  try { S.booking = await api(`/appointments/${S.moving.token}/move`, { method: 'POST', body: { start } }); } catch (e) {
+    if (e.status === 409) { await loadDays(); slots(); }
+    throw e;
+  }
+  S.moving = null;
+  go('done'); toast('Horário alterado.');
+  refreshReminders();
+}
 async function loadDays() {
-  S.days = (await api(`/availability?service=${S.service.id}&days=${Math.min(60, S.info.horizonDays + 1)}`)).days;
+  const q = S.moving ? `booking=${S.moving.token}` : new URLSearchParams({ services: S.picked.join(','), size: sized() ? S.size : '' });
+  S.days = (await api(`/availability?${q}&days=${Math.min(60, S.info.horizonDays + 1)}`)).days;
 }
 
 root.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.dataset.go) go(b.dataset.go);
-  else if (b.dataset.service) busy(b, async () => {
-    S.service = S.info.services.find((s) => s.id === +b.dataset.service);
-    await loadDays(); go('when');
-  });
+  else if (b.dataset.service) {
+    const id = +b.dataset.service;
+    S.picked = S.picked.includes(id) ? S.picked.filter((x) => x !== id) : [...S.picked, id].slice(0, 8);
+    cart();
+  } else if (b.dataset.next !== undefined) busy(b, async () => { S.moving = null; S.date = null; await loadDays(); go('when'); });
   else if (b.dataset.date) { S.date = b.dataset.date; slots(); $(`[data-date="${S.date}"]`)?.focus({ preventScroll: true }); }
+  else if (b.dataset.start && S.moving) busy(b, () => moveTo(b.dataset.start));
   else if (b.dataset.start) { S.start = b.dataset.start; go('who'); }
   else if (b.dataset.booking) { S.booking = S.list.find((a) => a.token === b.dataset.booking); go('done'); }
 });

@@ -34,7 +34,7 @@ export async function api(path, { method = 'GET', body } = {}) {
 const at = (date) => new Date(`${date.slice(0, 10)}T12:00:00Z`);
 const f = (o) => { const x = new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC', ...o }); return (d) => x.format(at(d)).replace(/\./g, ''); };
 export const fmt = {
-  weekday: f({ weekday: 'short' }), day: f({ day: 'numeric' }), month: f({ month: 'short' }),
+  weekday: f({ weekday: 'short' }), day: f({ day: 'numeric' }), month: f({ month: 'short' }), monthLong: f({ month: 'long' }),
   long: f({ weekday: 'long', day: 'numeric', month: 'long' }), short: f({ day: '2-digit', month: '2-digit' }),
   full: f({ day: '2-digit', month: '2-digit', year: 'numeric' }), time: (s) => s.slice(11, 16),
   money: (c) => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }),

@@ -10,6 +10,8 @@ import { openDb, ensureAdmin } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { daySlots } from '../server/schedule.js';
 import { parseWhen, matches, resolveDate } from '../public/parse.js';
+import { suggest, marginOf } from '../public/pricing.js';
+import { DatabaseSync } from 'node:sqlite';
 
 // Segunda-feira, 4/1/2027, 08:00 em São Paulo.
 const NOW = new Date('2027-01-04T11:00:00Z');
@@ -271,4 +273,99 @@ test('espelho na Modal: acorda a GPU uma vez, sem enviar a foto, e avisa se ela 
   const refused = await ask();
   await new Promise((r) => setTimeout(r, 20));
   assert.equal((await view(refused)).status, 'failed');
+});
+
+test('procedimentos combinados: tempo e preço pelo comprimento, e a cliente remarca sozinha', async (t) => {
+  const { call, login } = await start(t);
+  const admin = await login();
+  const svc = (o) => admin('POST', '/services', { name: 'X', duration: 60, ...o });
+  await svc({ name: 'Corte', duration: 45, price_cents: 8000, category: 'Cabelo' });
+  await svc({ name: 'Coloração', duration: 90, price_cents: 15000, cost_cents: 3000, sized: true, return_days: 30 });
+  const list = (await call('GET', '/api/info')).data.services, id = (n) => list.find((s) => s.name === n).id;
+  assert.equal(list[3].cost_cents, undefined); // custo não vai para o site
+  const services = [id('Corte'), id('Coloração')];
+  const make = (o = {}) => call('POST', '/api/appointments', { ...booking(), service_id: undefined, services, size: 'Longo', ...o });
+  assert.equal((await make({ size: '' })).status, 400);
+  assert.equal((await make({ size: 'Gigante' })).status, 400);
+  assert.equal((await make({ services: [services[0], services[0]] })).status, 400);
+  const a = (await make()).data;
+  assert.deepEqual([a.service, a.end, a.price_cents, a.size], ['Corte + Coloração', '2027-01-05T11:45', 8000 + 21000, 'Longo']);
+
+  const free = async (q) => (await call('GET', `/api/availability?from=2027-01-05&days=1&${q}`)).data.days[0].slots.map((s) => s.time);
+  assert.ok(!(await free(`services=${services}&size=Longo`)).includes('09:00'));
+  assert.ok((await free(`booking=${a.token}`)).includes('09:00')); // o próprio horário não atrapalha
+  const moved = (await call('POST', `/api/appointments/${a.token}/move`, { start: '2027-01-05T13:00' })).data;
+  assert.deepEqual([moved.start, moved.end, moved.status], ['2027-01-05T13:00', '2027-01-05T15:45', 'scheduled']);
+  assert.equal((await call('POST', `/api/appointments/${a.token}/move`, { start: '2027-01-09T13:00' })).status, 409);
+
+  // O painel troca procedimentos, tempo e preço.
+  const x = (await admin('GET', '/agenda?from=2027-01-05&to=2027-01-05')).data.appointments[0];
+  assert.deepEqual(x.services, services);
+  const y = (await admin('PATCH', `/appointments/${x.id}`, { services: [services[1]], size: 'Curto' })).data;
+  assert.deepEqual([y.service, y.end, y.price_cents], ['Coloração', '2027-01-05T14:30', 15000]);
+  const z = (await admin('PATCH', `/appointments/${x.id}`, { duration: 120, price_cents: 14000 })).data;
+  assert.deepEqual([z.end, z.price_cents], ['2027-01-05T15:00', 14000]);
+});
+
+test('atende, recebe em partes, sugere retorno e fecha o caixa', async (t) => {
+  let clock = NOW.getTime();
+  const { login, db } = await start(t, { now: () => new Date(clock) });
+  const admin = await login();
+  await admin('PUT', '/pricing', { monthly_cents: 0, income_cents: 0, hours: 0, tax: 5, margin: 20, fees: { pix: 0, cash: 0, debit: 2, credit: 4.5 }, sizes: [] });
+  await admin('PATCH', '/services/2', { name: 'Terapia', duration: 90, price_cents: 20000, cost_cents: 2500, return_days: 30 });
+  const a = (await admin('POST', '/appointments', { ...booking(), service_id: undefined, services: [2], start: '2027-01-04T09:00' })).data;
+  assert.ok((await admin('PATCH', `/appointments/${a.id}`, { started: true })).data.started);
+  clock += 80 * 60_000;
+  const finish = (o) => admin('POST', `/appointments/${a.id}/finish`, { price_cents: 18000, record: 'Máscara X, 20 min', ...o });
+  assert.equal((await finish({ payments: [{ method: 'pix', amount_cents: 19000 }] })).status, 400); // passou do total: nada é salvo
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments').get().n, 0);
+  assert.equal((await finish({ payments: [{ method: 'cheque', amount_cents: 1 }] })).status, 400);
+  const r = (await finish({ payments: [{ method: 'credit', amount_cents: 10000 }] })).data;
+  assert.deepEqual([r.appointment.status, r.appointment.paid_cents], ['done', 10000]);
+  assert.deepEqual(r.next, { start: '2027-02-01T09:00', services: [2] }); // segunda-feira, mesma hora
+  assert.equal((await finish({})).status, 409);
+  assert.equal((await admin('PATCH', `/appointments/${a.id}`, { status: 'cancelled' })).status, 409);
+
+  const caixa = async () => (await admin('GET', '/caixa?from=2027-01-04&to=2027-01-04')).data;
+  let c = await caixa();
+  assert.deepEqual([c.received, c.fees, c.cost, c.visits, c.open.length, c.services[0].total], [10000, 950, 2500, 1, 1, 18000]);
+  await admin('POST', `/appointments/${a.id}/payments`, { method: 'cash', amount_cents: 8000 });
+  assert.equal((await caixa()).open.length, 0);
+  assert.equal((await admin('GET', '/clients')).data[0].spent_cents, 18000);
+  // Excluir a cliente apaga a ficha, mas o dinheiro continua no caixa.
+  await admin('DELETE', `/clients/${a.client_id}`);
+  c = await caixa();
+  assert.deepEqual([c.received, c.visits], [18000, 0]);
+});
+
+test('preço sugerido cobre custos, taxas e margem', async (t) => {
+  const p = { monthly_cents: 300000, income_cents: 500000, hours: 160, tax: 6, margin: 20, fees: { pix: 0, cash: 0, debit: 2, credit: 4 }, sizes: [] };
+  const s = { duration: 90, cost_cents: 3000 }; // 30 de material + 1h30 a R$ 50 = R$ 105
+  assert.deepEqual(suggest(s, p), { base: 10500, min: 12000, ideal: 15000 });
+  assert.equal(marginOf(15000, s, p), 20);
+  const { login } = await start(t);
+  const admin = await login();
+  assert.equal((await admin('PUT', '/pricing', p)).status, 200);
+  assert.equal((await admin('PUT', '/pricing', { ...p, margin: 80, tax: 20 })).status, 400);
+  await admin('PATCH', '/services/1', { name: 'Avaliação', duration: 60, price_cents: 9990 });
+  assert.equal((await admin('POST', '/services/adjust', { pct: 10 })).data.changed, 1);
+  assert.equal((await admin('GET', '/services')).data.find((x) => x.id === 1).price_cents, 11000);
+});
+
+test('banco de versão anterior ganha as novidades sem perder horários', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agenda-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, 'a.db');
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE services (id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', duration INTEGER NOT NULL, price_cents INTEGER, return_days INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT UNIQUE NOT NULL, notes TEXT NOT NULL DEFAULT '', created TEXT NOT NULL);
+    CREATE TABLE appointments (id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL, client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, service_id INTEGER NOT NULL REFERENCES services(id), booked_name TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'scheduled', origin TEXT NOT NULL DEFAULT 'online', note TEXT NOT NULL DEFAULT '', created TEXT NOT NULL);
+    INSERT INTO services (name, duration) VALUES ('Corte', 45); INSERT INTO clients (name, phone, created) VALUES ('Ana', '35999990001', 'x');
+    INSERT INTO appointments (token, client_id, service_id, booked_name, start, end, created) VALUES ('t', 1, 1, 'Ana', '2027-01-05T09:00', '2027-01-05T09:45', 'x');`);
+  old.close();
+  for (let i = 0; i < 2; i++) { // abrir de novo não duplica
+    const db = openDb(path);
+    assert.deepEqual(db.prepare('SELECT name, duration FROM appointment_items').all().map((x) => ({ ...x })), [{ name: 'Corte', duration: 45 }]);
+    db.close();
+  }
 });

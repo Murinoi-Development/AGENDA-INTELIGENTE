@@ -1,21 +1,15 @@
 import { $, $$, html, raw, render, api, store, fmt, toast, busy, maskPhone, whatsapp, siteUrl, inApp, registerWorker, firstName, same } from './ui.js';
-import { parseWhen, matches, understood, resolveDate, plusDays, dow, norm } from './parse.js';
+import { parseWhen, resolveDate, plusDays, dow, norm } from './parse.js';
 import { symbol } from './brand.js';
+import { S, STATUS, hooks, admin, dialog } from './painel.js';
+import { apptDialog, openAppt, confirmMove, caixaView } from './atender.js';
+import { servicosView } from './servicos.js';
 
 const root = $('#root');
-const S = { tab: 'agenda', date: null, today: null, info: null, services: [], agenda: null, lastId: null, search: '' };
 const PX = 1.15; // pixels por minuto
-const STATUS = { scheduled: 'A confirmar', confirmed: 'Confirmado', done: 'Realizado', no_show: 'Faltou', cancelled: 'Cancelado' };
 const wide = matchMedia('(min-width: 860px)');
 const min = (t) => +t.slice(0, 2) * 60 + +t.slice(3, 5);
 const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-
-async function admin(path, method, body) {
-  try { return await api(`/admin${path}`, { method, body }); } catch (e) {
-    if (e.status === 401) { store.del('session'); $('dialog')?.remove(); login(); }
-    throw e;
-  }
-}
 
 // ---------- entrada ----------
 function login() {
@@ -36,7 +30,7 @@ function login() {
   });
 }
 
-const TABS = [['agenda', 'Agenda'], ['radar', 'Radar'], ['clientes', 'Clientes'], ['ajustes', 'Ajustes']];
+const TABS = [['agenda', 'Agenda'], ['clientes', 'Clientes'], ['servicos', 'Serviços'], ['caixa', 'Caixa'], ['radar', 'Radar'], ['ajustes', 'Ajustes']];
 function shell() {
   render(root, html`<div class="panel">
     <nav class="tabs">${raw(symbol(1))}${TABS.map(([id, label]) => html`<button data-tab="${id}">${label}<i id="n-${id}"></i></button>`)}</nav>
@@ -44,7 +38,7 @@ function shell() {
 }
 async function boot() {
   const [info, services] = await Promise.all([api('/info'), admin('/services')]);
-  Object.assign(S, { info, services, today: info.today, date: S.date || info.today });
+  Object.assign(S, { info, services, sizes: info.sizes, today: info.today, date: S.date || info.today });
   shell();
   await tab('agenda');
 }
@@ -69,10 +63,12 @@ async function loadAgenda() {
   return { ...a, from, to };
 }
 const VIEWS = {
+  servicos: () => servicosView($('#view')),
+  caixa: () => caixaView($('#view')),
   async agenda() {
     render($('#view'), html`
       <form class="quick"><label><span class="sr">Agendamento rápido</span>
-        <input name="q" autocomplete="off" placeholder="Agende escrevendo: Ana sexta 14h retorno"></label><button class="primary">Agendar</button></form>
+        <input name="q" autocomplete="off" placeholder="Agende escrevendo: Ana sexta 14h corte e escova"></label><button class="primary">Agendar</button></form>
       <div class="agenda-head"><h1 id="when"></h1>
         <div><button class="secondary" data-move="-1" aria-label="Anterior">←</button><button class="secondary" data-move="0">Hoje</button>
         <button class="secondary" data-move="1" aria-label="Próximo">→</button><button class="secondary" id="block">Bloquear</button></div></div>
@@ -93,6 +89,8 @@ const VIEWS = {
       <section><h2>A confirmar</h2>${r.pending.length ? html`<ul class="rows">${r.pending.map((a) =>
         row(a, `${a.service}, ${fmt.weekday(a.start)} ${fmt.short(a.start)} às ${fmt.time(a.start)}`, html`<button class="secondary" data-open="${a.id}">Abrir</button>`))}</ul>`
         : html`<p class="empty">Tudo confirmado.</p>`}</section>
+      ${r.unclosed.length > 0 && html`<section><h2>Já aconteceu?</h2><p class="hint">O horário passou e falta concluir ou marcar falta.</p><ul class="rows">${r.unclosed.map((a) =>
+        row(a, `${a.service}, ${fmt.weekday(a.start)} ${fmt.short(a.start)} às ${fmt.time(a.start)}`, html`<button class="secondary" data-open="${a.id}">Abrir</button>`))}</ul></section>`}
       <section><h2>Hora de voltar</h2>${r.returns.length ? html`<ul class="rows">${r.returns.map((c) =>
         row(c, `${c.service} em ${fmt.short(c.last_visit)}, retorno ideal ${fmt.short(c.due)}`,
           wa(c, `Olá, ${firstName(c.name)}! Aqui é da ${S.info.business.name}. Já está na época do seu retorno de ${c.service}. Quer escolher um horário? ${siteUrl('/')}`, 'Convidar')))}</ul>`
@@ -102,7 +100,7 @@ const VIEWS = {
           html`${wa(w, `Olá, ${firstName(w.name)}! Aqui é da ${S.info.business.name}. Abriu uma vaga para ${w.service}. Ainda tem interesse?`, 'Chamar')}
           <button class="secondary" data-unwait="${w.id}">Remover</button>`))}</ul>`
         : html`<p class="empty">Ninguém esperando vaga.</p>`}</section>`);
-    S.pending = r.pending;
+    S.pending = [...r.pending, ...r.unclosed];
   },
 
   async clientes() {
@@ -122,15 +120,11 @@ const VIEWS = {
 
   async ajustes() {
     render($('#view'), html`<h1>Ajustes</h1><p class="empty">Carregando…</p>`);
-    const [cfg, services, mirror] = await Promise.all([admin('/settings'), admin('/services'), admin('/mirror')]);
+    const [cfg, mirror] = await Promise.all([admin('/settings'), admin('/mirror')]);
     if (S.tab !== 'ajustes') return;
-    S.services = services;
     const names = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
     const num = (name, label, v, lo, hi) => html`<label>${label} <input type="number" required name="${name}" value="${v}" min="${lo}" max="${hi}"></label>`;
     render($('#view'), html`<h1>Ajustes</h1>
-      <section><h2>Serviços</h2><ul class="rows">${services.map((s) => html`<li><button class="row-main" data-svc="${s.id}"><b>${s.name}</b>
-        <span>${fmt.duration(s.duration)}${s.price_cents != null && ` · ${fmt.money(s.price_cents)}`}${s.return_days > 0 && ` · retorno em ${s.return_days} dias`}${!s.active && ' · oculto'}</span></button></li>`)}</ul>
-        <button class="secondary" data-svc="0">Novo serviço</button></section>
       <form id="cfg"><section><h2>Horário de atendimento</h2>
         <p class="hint">Separe turnos com vírgula, como 09:00-12:00, 13:00-18:00. Deixe vazio para fechar o dia.</p>
         ${[1, 2, 3, 4, 5, 6, 0].map((d) => html`<label class="inline">${names[d]} <input name="h${d}" placeholder="Fechado" value="${cfg.hours[d].map((w) => w.join('-')).join(', ')}"></label>`)}</section>
@@ -249,7 +243,7 @@ function grid(first) {
       <div class="lane" data-lane="${d}" data-lo="${lo}">
         ${(a.hours[dow(d)] || []).map((w) => html`<div class="open" style="top:${(min(w[0]) - lo) * PX}px;height:${(min(w[1]) - min(w[0])) * PX}px"></div>`)}
         ${a.blocks.filter((b) => b.start.slice(0, 10) <= d && b.end > d && box(d, b)).map((b) => html`<button class="blocked" data-blockid="${b.id}" style="${box(d, b)}">${b.reason || 'Bloqueado'}</button>`)}
-        ${a.appointments.filter((x) => x.start.slice(0, 10) === d).map((x) => html`<button class="appt ${x.status}" data-open="${x.id}" style="${box(d, x)}">
+        ${a.appointments.filter((x) => x.start.slice(0, 10) === d).map((x) => html`<button class="appt ${x.status}${x.started && x.status !== 'done' && ' working'}" data-open="${x.id}" style="${box(d, x)}">
           <b>${x.name}</b><span>${fmt.time(x.start)} ${x.service}</span></button>`)}
         ${d === S.today && nowMin >= lo && nowMin <= hi && html`<div class="now" style="top:${(nowMin - lo) * PX}px"></div>`}
       </div></div>`)}</div>`);
@@ -261,107 +255,27 @@ async function refresh() {
 }
 // Site e apps leem a mesma agenda; esta checagem leve mantém tudo em dia.
 setInterval(async () => {
-  if (document.hidden || S.tab !== 'agenda' || !S.agenda) return;
+  if (document.hidden || S.tab !== 'agenda' || !S.agenda || drag) return;
   try { const next = await loadAgenda(); if (S.agenda && next.from === range()[0]) { S.agenda = next; const x = $('.days')?.scrollLeft; grid(); if (x != null) $('.days').scrollLeft = x; } } catch { /* tenta de novo no próximo ciclo */ }
 }, 20000);
 wide.addEventListener('change', () => { if (S.agenda && S.tab === 'agenda') refresh().catch(() => {}); });
 
 // ---------- diálogos ----------
-function dialog(content) {
-  $('dialog')?.remove();
-  const d = document.createElement('dialog');
-  render(d, html`<button class="close" aria-label="Fechar">×</button>${content}`);
-  document.body.append(d);
-  d.addEventListener('close', () => d.remove());
-  $('.close', d).onclick = () => d.close();
-  d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
-  d.showModal();
-  return d;
-}
-
 function quickAdd(input) {
   const w = parseWhen(input.value, S.today);
   let rest = w.rest;
+  // Reconhece os procedimentos pela palavra mais marcante de cada nome, e o comprimento do cabelo.
   const active = S.services.filter((s) => s.active);
-  // Reconhece o serviço pela palavra mais marcante do nome.
-  const words = norm(rest).split(' ');
-  let svc, hit = '';
+  const words = norm(rest).split(' '), used = new Set(), services = [];
+  const size = active.some((s) => s.sized) && [...S.sizes].sort((a, b) => b.name.length - a.name.length).find((z) => ` ${words.join(' ')} `.includes(` ${norm(z.name)} `));
+  if (size) norm(size.name).split(' ').forEach((x) => used.add(x));
   for (const s of active) for (const word of norm(s.name).split(/\W+/)) {
     const unique = active.filter((o) => norm(o.name).split(/\W+/).includes(word)).length === 1;
-    if (word.length > 3 && unique && words.includes(word)) { svc ??= s; hit += ` ${word}`; }
+    if (word.length > 3 && unique && words.includes(word)) { if (!services.includes(s.id)) services.push(s.id); used.add(word); }
   }
-  const drop = new Set([...hit.split(' '), 'para', 'pra', 'com', 'de', 'as', 'no', 'na', 'marcar', 'agendar']);
-  rest = rest.split(' ').filter((x) => !drop.has(norm(x))).join(' ');
-  apptDialog({ name: rest, date: resolveDate(w, S.today) || S.date, time: w.time || '', service_id: svc?.id }, () => { input.value = ''; });
-}
-
-async function apptDialog(pre, onDone) {
-  const clients = await admin('/clients').catch((e) => { toast(e.message, true); return null; });
-  if (!clients) return;
-  const known = pre.name && clients.filter((c) => same(c.name, pre.name));
-  const one = known?.length === 1 ? known[0] : null;
-  const d = dialog(html`<h2>Novo atendimento</h2><form>
-    <label>Cliente <input name="name" required maxlength="80" list="known" autocomplete="off" value="${one?.name ?? pre.name}"></label>
-    <datalist id="known">${clients.map((c) => html`<option value="${c.name}">${fmt.phone(c.phone)}</option>`)}</datalist>
-    <label>WhatsApp com DDD <input name="phone" type="tel" required value="${one && fmt.phone(one.phone)}"></label>
-    <label>Serviço <select name="service_id">${S.services.filter((s) => s.active).map((s) => html`<option value="${s.id}" ${s.id === pre.service_id && 'selected'}>${s.name} (${fmt.duration(s.duration)})</option>`)}</select></label>
-    <div class="pair"><label>Dia <input type="date" name="date" required value="${pre.date}"></label><label>Hora <input type="time" name="time" required value="${pre.time}"></label></div>
-    <label>Observação <input name="note" maxlength="500"></label><button class="primary">Salvar atendimento</button></form>`);
-  const form = $('form', d);
-  maskPhone(form.elements.phone);
-  form.elements.name.addEventListener('change', (e) => {
-    const c = clients.filter((x) => x.name === e.target.value);
-    if (c.length === 1) form.elements.phone.value = fmt.phone(c[0].phone);
-  });
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    busy($('button', form), async () => {
-      const x = Object.fromEntries(new FormData(form));
-      await admin('/appointments', 'POST', { ...x, service_id: +x.service_id, start: `${x.date}T${x.time}` });
-      d.close(); onDone?.(); S.date = x.date; S.lastId = null;
-      toast('Atendimento marcado.');
-      await tab('agenda');
-    });
-  });
-}
-
-function openAppt(a) {
-  const msg = a.status === 'scheduled'
-    ? `Olá, ${firstName(a.name)}! Aqui é da ${S.info.business.name}. Podemos confirmar seu horário de ${a.service}, ${fmt.long(a.start)}, às ${fmt.time(a.start)}? Detalhes: ${siteUrl(`/?a=${a.token}`)}`
-    : `Olá, ${firstName(a.name)}! Aqui é da ${S.info.business.name}. Lembrete do seu horário de ${a.service}, ${fmt.long(a.start)}, às ${fmt.time(a.start)}. Detalhes: ${siteUrl(`/?a=${a.token}`)}`;
-  const next = [['confirmed', 'Confirmar'], ['done', 'Marcar como realizado'], ['no_show', 'Faltou'], ['cancelled', 'Cancelar']].filter(([s]) => s !== a.status);
-  const d = dialog(html`<h2>${a.name}</h2>
-    <p class="summary"><strong>${a.service}</strong><br>${fmt.long(a.start)}, ${fmt.time(a.start)} às ${fmt.time(a.end)}<br>${STATUS[a.status]}${a.origin === 'online' && ', marcado pelo site ou app'}</p>
-    ${a.booked_name !== a.name && html`<p>Agendado em nome de ${a.booked_name}.</p>`}${a.note && html`<p>“${a.note}”</p>`}
-    <a class="primary" target="_blank" rel="noopener" href="${whatsapp(a.phone, msg)}">${a.status === 'scheduled' ? 'Pedir confirmação no WhatsApp' : 'Enviar lembrete no WhatsApp'}</a>
-    <div class="actions">${next.map(([s, label]) => html`<button class="secondary" data-status="${s}">${label}</button>`)}</div>
-    <form class="move"><div class="pair"><label>Dia <input type="date" name="date" required value="${a.start.slice(0, 10)}"></label><label>Hora <input type="time" name="time" required value="${fmt.time(a.start)}"></label></div><button class="secondary">Remarcar</button></form>`);
-  $$('[data-status]', d).forEach((b) => { b.onclick = () => {
-    if (b.dataset.status === 'cancelled' && !confirm('Cancelar este atendimento?')) return;
-    busy(b, async () => {
-      await admin(`/appointments/${a.id}`, 'PATCH', { status: b.dataset.status });
-      d.close();
-      if (b.dataset.status === 'cancelled') await offerSlot(a);
-      await refresh();
-    });
-  }; });
-  $('.move', d).addEventListener('submit', (e) => {
-    e.preventDefault();
-    const x = Object.fromEntries(new FormData(e.target));
-    busy($('button', e.target), async () => { await admin(`/appointments/${a.id}`, 'PATCH', { start: `${x.date}T${x.time}` }); d.close(); S.date = x.date; toast('Atendimento remarcado.'); await refresh(); });
-  });
-}
-
-// Vaga aberta: mostra primeiro quem pediu justamente aquele dia ou período.
-async function offerSlot(a) {
-  if (a.start <= S.agenda.now) return;
-  const { waitlist } = await admin('/radar');
-  const list = waitlist.map((w) => { const p = parseWhen(w.preference, w.created.slice(0, 10)); return { ...w, fit: !!understood(p) && matches(p, a.start) }; })
-    .sort((x, y) => y.fit - x.fit).slice(0, 6);
-  if (!list.length) { toast('Atendimento cancelado.'); return; }
-  dialog(html`<h2>Vaga aberta</h2><p>${fmt.long(a.start)}, às ${fmt.time(a.start)}. Quem está esperando:</p><ul class="rows">${list.map((w) => html`<li><div><b>${w.name}</b>
-    <span>${w.fit ? 'Combina com o pedido: ' : ''}${w.preference || w.service}</span></div><a class="${w.fit ? 'primary' : 'secondary'}" target="_blank" rel="noopener"
-    href="${whatsapp(w.phone, `Olá, ${firstName(w.name)}! Aqui é da ${S.info.business.name}. Abriu uma vaga ${fmt.long(a.start)}, às ${fmt.time(a.start)}. Quer ficar com ela?`)}">Chamar</a></li>`)}</ul>`);
+  for (const x of ['para', 'pra', 'com', 'de', 'e', 'as', 'no', 'na', 'marcar', 'agendar', 'cabelo']) used.add(x);
+  rest = rest.split(' ').filter((x) => !used.has(norm(x))).join(' ');
+  apptDialog({ name: rest, date: resolveDate(w, S.today) || S.date, time: w.time || '', services, size: size?.name }, () => { input.value = ''; });
 }
 
 function blockDialog() {
@@ -374,43 +288,71 @@ function blockDialog() {
   });
 }
 
+hooks.client = async (id) => clientDialog((await admin('/clients')).find((c) => c.id === id));
 async function clientDialog(c) {
   const history = await admin(`/clients/${c.id}/history`);
-  const d = dialog(html`<h2>${c.name}</h2><form>
+  const done = history.filter((a) => a.status === 'done'), last = done.find((a) => a.record);
+  const d = dialog(html`<h2>${c.name}</h2>
+    <p class="summary">${c.visits} ${c.visits === 1 ? 'visita' : 'visitas'}${c.spent_cents > 0 && ` · ${fmt.money(c.spent_cents)} no total · ${fmt.money(Math.round(c.spent_cents / Math.max(1, c.visits)))} por visita`}${c.no_shows > 0 && ` · ${c.no_shows} ${c.no_shows === 1 ? 'falta' : 'faltas'}`}
+      ${last && html`<br>Da última vez: ${last.record}`}</p>
+    <div class="actions"><button class="primary" id="again">Marcar horário</button><a class="secondary" target="_blank" rel="noopener" href="${whatsapp(c.phone, `Olá, ${firstName(c.name)}! Aqui é da ${S.info.business.name}.`)}">WhatsApp</a></div><form>
     <div class="pair"><label>Nome <input name="name" required maxlength="80" value="${c.name}"></label><label>WhatsApp <input name="phone" type="tel" required value="${fmt.phone(c.phone)}"></label></div>
     <label>Anotações <textarea name="notes" rows="5" maxlength="5000">${c.notes}</textarea></label><button class="primary">Salvar</button></form>
-    <h3>Histórico</h3>${history.length ? html`<ul class="rows">${history.map((a) => html`<li><div><b>${fmt.full(a.start)} às ${fmt.time(a.start)}</b><span>${a.service}, ${STATUS[a.status].toLowerCase()}</span></div></li>`)}</ul>` : html`<p class="empty">Sem atendimentos.</p>`}
+    <h3>Histórico</h3>${history.length ? html`<ul class="rows">${history.map((a) => html`<li><div><b>${fmt.full(a.start)} às ${fmt.time(a.start)}</b><span>${a.service}, ${STATUS[a.status].toLowerCase()}${a.price_cents > 0 && `, ${fmt.money(a.price_cents)}`}</span>${a.record && html`<p class="record">${a.record}</p>`}</div></li>`)}</ul>` : html`<p class="empty">Sem atendimentos.</p>`}
     <button class="link danger" id="erase">Excluir cliente e histórico</button>`);
   maskPhone($('form', d).elements.phone);
   $('form', d).addEventListener('submit', (e) => {
     e.preventDefault();
-    busy($('button', e.target), async () => { await admin(`/clients/${c.id}`, 'PATCH', Object.fromEntries(new FormData(e.target))); d.close(); toast('Cliente salvo.'); await tab('clientes'); });
+    busy($('button', e.target), async () => { await admin(`/clients/${c.id}`, 'PATCH', Object.fromEntries(new FormData(e.target))); d.close(); toast('Cliente salvo.'); await refresh(); });
   });
-  $('#erase', d).onclick = (e) => { if (confirm(`Excluir ${c.name}, com todo o histórico e os horários marcados? Não dá para desfazer.`)) busy(e.target, async () => { await admin(`/clients/${c.id}`, 'DELETE'); d.close(); toast('Cliente excluído.'); await tab('clientes'); }); };
+  // Repete o último combo como ponto de partida.
+  $('#again', d).onclick = () => apptDialog({ name: c.name, phone: c.phone, services: done[0]?.services ?? [], size: done[0]?.size, date: S.today, time: '' });
+  $('#erase', d).onclick = (e) => { if (confirm(`Excluir ${c.name}, com todo o histórico e os horários marcados? Não dá para desfazer.`)) busy(e.target, async () => { await admin(`/clients/${c.id}`, 'DELETE'); d.close(); toast('Cliente excluído.'); await refresh(); }); };
 }
 
-function serviceDialog(s) {
-  const d = dialog(html`<h2>${s ? 'Editar serviço' : 'Novo serviço'}</h2><form>
-    <label>Nome <input name="name" required maxlength="80" value="${s?.name}"></label><label>Descrição <textarea name="description" rows="2" maxlength="300">${s?.description}</textarea></label>
-    <div class="pair"><label>Duração (min) <input type="number" name="duration" required min="5" max="600" value="${s?.duration ?? 60}"></label>
-      <label>Preço (R$) <input name="price" inputmode="decimal" placeholder="Não mostrar" value="${s?.price_cents != null && (s.price_cents / 100).toFixed(2).replace('.', ',')}"></label></div>
-    <label>Convidar para voltar após (dias) <input type="number" name="return_days" min="0" max="730" value="${s?.return_days ?? 0}"></label>
-    <label class="check"><input type="checkbox" name="active" ${(!s || s.active) && 'checked'}><span>Aparece no agendamento</span></label><button class="primary">Salvar serviço</button></form>`);
-  $('form', d).addEventListener('submit', (e) => {
-    e.preventDefault();
-    busy($('button', e.target), async () => {
-      const x = Object.fromEntries(new FormData(e.target));
-      const price = x.price.trim().replace(/[R$\s]/g, '');
-      const value = +(price.includes(',') ? price.replace(/\./g, '').replace(',', '.') : price);
-      if (Number.isNaN(value)) throw new Error('Confira o preço, por exemplo 150,00.');
-      await admin(`/services${s ? `/${s.id}` : ''}`, s ? 'PATCH' : 'POST', { name: x.name, description: x.description, duration: +x.duration,
-        return_days: +x.return_days, active: !!x.active, price_cents: price ? Math.round(value * 100) : null });
-      d.close(); await tab('ajustes');
-    });
-  });
-}
+// ---------- arrastar para remarcar ----------
+// No mouse, basta puxar; no toque, segure um instante para não atrapalhar a rolagem.
+let drag = null, dropped = 0;
+root.addEventListener('pointerdown', (e) => {
+  const el = e.target.closest('.appt');
+  const a = el && e.button === 0 && S.agenda?.appointments.find((x) => x.id === +el.dataset.open);
+  if (!a || !['scheduled', 'confirmed'].includes(a.status) || a.started) return;
+  drag = { a, el, x: e.clientX, y: e.clientY, grab: e.clientY - el.getBoundingClientRect().top, on: false, touch: e.pointerType !== 'mouse' };
+  if (drag.touch) drag.timer = setTimeout(() => { if (drag) lift(); }, 380);
+});
+const lift = () => { drag.on = true; drag.el.classList.add('lifted'); navigator.vibrate?.(15); };
+const drop = () => { if (!drag) return; clearTimeout(drag.timer); drag.el.classList.remove('lifted'); drag.ghost?.remove(); drag = null; };
+addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  if (!drag.on) {
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 7) return;
+    if (drag.touch) { drop(); return; }
+    lift();
+  }
+  const lane = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n.matches?.('[data-lane]'));
+  if (!lane) return;
+  const lo = +lane.dataset.lo, y = e.clientY - drag.grab - lane.getBoundingClientRect().top;
+  const m = Math.max(lo, Math.min(1425, Math.round((lo + y / PX) / 15) * 15));
+  drag.start = `${lane.dataset.lane}T${hhmm(m)}`;
+  drag.ghost ??= Object.assign(document.createElement('div'), { className: 'ghost' });
+  drag.ghost.textContent = hhmm(m);
+  drag.ghost.style.cssText = `top:${(m - lo) * PX}px;height:${drag.el.style.height}`;
+  if (drag.ghost.parentNode !== lane) lane.append(drag.ghost);
+});
+addEventListener('pointerup', () => {
+  if (!drag) return;
+  const { on, a, start } = drag;
+  if (on) dropped = Date.now(); // o clique que vem em seguida não deve abrir o atendimento
+  drop();
+  if (on && start && start !== a.start) confirmMove(a, start);
+});
+addEventListener('pointercancel', drop);
+addEventListener('keydown', (e) => { if (e.key === 'Escape') drop(); });
+root.addEventListener('touchmove', (e) => { if (drag?.on) e.preventDefault(); }, { passive: false });
+root.addEventListener('contextmenu', (e) => { if (e.target.closest('.appt') && matchMedia('(pointer: coarse)').matches) e.preventDefault(); });
 
 root.addEventListener('click', (e) => {
+  if (Date.now() - dropped < 60) return;
   const b = e.target.closest('button');
   if (!b) {
     const lane = e.target.closest('[data-lane]');
@@ -427,10 +369,10 @@ root.addEventListener('click', (e) => {
   else if (x.day) move(x.day);
   else if (x.open) openAppt((S.tab === 'radar' ? S.pending : S.agenda.appointments).find((a) => a.id === +x.open));
   else if (x.client) busy(b, () => clientDialog(S.clients.find((c) => c.id === +x.client)));
-  else if (x.svc) serviceDialog(S.services.find((s) => s.id === +x.svc));
   else if (x.unwait) busy(b, async () => { await admin(`/waitlist/${x.unwait}`, 'DELETE'); await tab('radar'); });
   else if (x.blockid && confirm('Liberar este período?')) busy(b, async () => { await admin(`/blocks/${x.blockid}`, 'DELETE'); await refresh(); });
 });
 
+Object.assign(hooks, { login, refresh, tab });
 registerWorker();
 boot().catch((e) => { if (e.status !== 401) { login(); toast(e.message, true); } });

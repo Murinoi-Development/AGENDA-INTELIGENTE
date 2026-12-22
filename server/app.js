@@ -5,6 +5,7 @@ import { newToken, sha, hashPassword, checkPassword } from './db.js';
 import { daySlots } from './schedule.js';
 import { ring } from './push.js';
 import { createMirror } from './mirror.js';
+import { METHODS, quote } from '../public/pricing.js';
 import * as T from './time.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
@@ -69,15 +70,31 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     get(`SELECT * FROM services WHERE id = ?${onlyActive ? ' AND active = 1' : ''}`, Number(id) || 0)
     || fail(404, 'Serviço não encontrado.');
 
-  function availability(svc, from, days) {
+  /** Procedimentos pedidos, somados. `body.service_id` atende apps instalados antes dos combos. */
+  function plan(body, { online = false } = {}) {
+    const ids = body.services ?? [body.service_id];
+    if (!Array.isArray(ids) || !ids.length || ids.length > 8 || new Set(ids).size !== ids.length) fail(400, 'Escolha os procedimentos.');
+    const list = ids.map((id) => service(id, online));
+    const sizes = setting('pricing').sizes;
+    const size = list.some((s) => s.sized) && sizes.length ? sizes.find((s) => s.name === body.size) : undefined;
+    if (body.size && !size && list.some((s) => s.sized)) fail(400, 'Comprimento do cabelo não encontrado.');
+    if (online && !size && sizes.length && body.services && list.some((s) => s.sized)) fail(400, 'Escolha o comprimento do cabelo.');
+    const total = quote(list, size);
+    if (total.duration > 720) fail(400, 'Esses procedimentos passam de 12 horas. Divida em dois horários.');
+    return { ...total, size: size?.name ?? '' };
+  }
+  const fromQuery = (query) => ({ services: (query.get('services') ?? query.get('service') ?? '').split(',').map(Number), size: query.get('size') ?? '' });
+
+  /** `desk` é a visão do painel: sem antecedência mínima nem limite de dias. `ignoreId` libera o próprio horário ao remarcar. */
+  function availability(duration, from, days, { ignoreId = 0, desk = false } = {}) {
     const rules = setting('rules');
     const hours = setting('hours');
-    const shortest = get('SELECT MIN(duration) AS m FROM services WHERE active = 1').m ?? svc.duration;
-    const earliest = T.addMinutes(localNow(), rules.leadHours * 60);
-    const last = T.addDays(today(), rules.horizonDays);
+    const shortest = get('SELECT MIN(duration) AS m FROM services WHERE active = 1').m ?? duration;
+    const earliest = T.addMinutes(localNow(), desk ? 0 : rules.leadHours * 60);
+    const last = T.addDays(today(), desk ? 800 : rules.horizonDays);
     const until = T.addDays(from, days);
     const busy = [
-      ...all(`SELECT start, end FROM appointments WHERE status != 'cancelled' AND start < ? AND end > ?`, until, T.addDays(from, -1))
+      ...all(`SELECT start, end FROM appointments WHERE status != 'cancelled' AND start < ? AND end > ? AND id != ?`, until, T.addDays(from, -1), ignoreId)
         .map((a) => ({ start: T.addMinutes(a.start, -rules.buffer), end: T.addMinutes(a.end, rules.buffer) })),
       ...all('SELECT start, end FROM blocks WHERE start < ? AND end > ?', until, from),
     ];
@@ -92,7 +109,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
       ]);
       const minStart = date === earliest.slice(0, 10) ? T.toMin(earliest.slice(11)) : 0;
       out.push({ date, slots: daySlots({
-        windows: hours[T.weekday(date)] ?? [], busy: day, duration: svc.duration, step: rules.step, minStart, shortest,
+        windows: hours[T.weekday(date)] ?? [], busy: day, duration, step: rules.step, minStart, shortest,
       }) });
     }
     return out;
@@ -107,11 +124,17 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     run('INSERT OR IGNORE INTO clients (name, phone, created) VALUES (?,?,?)', name, phone, localNow());
     return get('SELECT * FROM clients WHERE phone = ?', phone);
   }
-  function insertAppointment({ svc, client, name, start, status, origin, note }) {
+  function saveItems(id, items) {
+    run('DELETE FROM appointment_items WHERE appointment_id = ?', id);
+    for (const i of items) run('INSERT INTO appointment_items (appointment_id, service_id, name, duration, price_cents, cost_cents) VALUES (?,?,?,?,?,?)',
+      id, i.service_id, i.name, i.duration, i.price_cents, i.cost_cents);
+  }
+  function insertAppointment({ job, client, name, start, status, origin, note }) {
     const token = newToken();
     const r = run(`INSERT INTO appointments
-      (token, client_id, service_id, booked_name, start, end, status, origin, note, created) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-    token, client.id, svc.id, name, start, T.addMinutes(start, svc.duration), status, origin, note, localNow());
+      (token, client_id, service_id, booked_name, start, end, status, origin, note, created, size, price_cents) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    token, client.id, job.items[0].service_id, name, start, T.addMinutes(start, job.duration), status, origin, note, localNow(), job.size, job.price_cents);
+    saveItems(Number(r.lastInsertRowid), job.items);
     return { id: Number(r.lastInsertRowid), token };
   }
   // ---------- avisos para a profissional ----------
@@ -127,9 +150,18 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   }
   const when = (start) => `${start.slice(8, 10)}/${start.slice(5, 7)} às ${start.slice(11)}`;
 
-  const byToken = (token) => withInstant(get(`SELECT a.token, a.start, a.end, a.status, a.booked_name AS name, s.name AS service
-    FROM appointments a JOIN services s ON s.id = a.service_id WHERE a.token = ?`, token)
+  const LABEL = `(SELECT group_concat(name, ' + ' ORDER BY id) FROM appointment_items WHERE appointment_id = a.id)`;
+  const byToken = (token) => withInstant(get(`SELECT a.token, a.start, a.end, a.status, a.booked_name AS name, a.size, a.price_cents, ${LABEL} AS service
+    FROM appointments a WHERE a.token = ?`, token)
     || fail(404, 'Agendamento não encontrado.'));
+  const minutes = (a) => (Date.parse(`${a.end}:00Z`) - Date.parse(`${a.start}:00Z`)) / 60000;
+  /** Atendimento que a própria cliente ainda pode remarcar. */
+  function movable(token) {
+    const a = get('SELECT * FROM appointments WHERE token = ?', token) || fail(404, 'Agendamento não encontrado.');
+    if (!['scheduled', 'confirmed'].includes(a.status) || a.started || a.start <= localNow())
+      fail(409, 'Este agendamento não pode mais ser alterado por aqui.');
+    return a;
+  }
   // `at` é o instante exato, usado pelos lembretes do app.
   const withInstant = (a) => ({ ...a, at: T.toUTC(a.start).toISOString() });
 
@@ -166,14 +198,19 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   route('GET', '/api/health', () => ({ ok: true }));
   route('GET', '/api/info', () => ({
     business: setting('business'), today: today(), mirror: mirrorReady(), horizonDays: setting('rules').horizonDays,
-    services: all('SELECT id, name, description, duration, price_cents FROM services WHERE active = 1 ORDER BY id'),
+    sizes: setting('pricing').sizes,
+    services: all('SELECT id, name, description, category, duration, price_cents, sized FROM services WHERE active = 1 ORDER BY id'),
   }));
   route('GET', '/api/availability', ({ query, ip }) => {
     limit(ip, 'availability', 240, 6e5);
     const from = query.get('from') || today();
     if (!T.isDate(from)) fail(400, 'Data inválida.');
     const days = int(Number(query.get('days') || 14), 1, 60, 'dias');
-    return { days: availability(service(query.get('service'), true), from, days) };
+    if (query.get('booking')) {
+      const a = movable(query.get('booking'));
+      return { days: availability(minutes(a), from, days, { ignoreId: a.id }) };
+    }
+    return { days: availability(plan(fromQuery(query), { online: true }).duration, from, days) };
   });
   route('POST', '/api/appointments', ({ body, ip }) => {
     limit(ip, 'book', 12, 36e5);
@@ -183,15 +220,15 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     if (body.consent !== true) fail(400, 'É preciso autorizar o uso dos dados para agendar.');
     if (!T.isLocal(body.start)) fail(400, 'Horário inválido.');
     const token = tx(() => {
-      const svc = service(body.service_id, true);
+      const job = plan(body, { online: true });
       const [date, time] = body.start.split('T');
-      if (!availability(svc, date, 1)[0].slots.some((s) => s.time === time))
+      if (!availability(job.duration, date, 1)[0].slots.some((s) => s.time === time))
         fail(409, 'Esse horário acabou de ser ocupado. Escolha outro.');
       const client = clientFor(name, phone);
       const open = get(`SELECT COUNT(*) AS n FROM appointments WHERE client_id = ? AND start > ?
         AND status IN ('scheduled','confirmed')`, client.id, localNow()).n;
       if (open >= 3) fail(409, 'Limite de agendamentos em aberto atingido. Fale conosco para marcar mais.');
-      return insertAppointment({ svc, client, name, start: body.start, status: 'scheduled', origin: 'online', note }).token;
+      return insertAppointment({ job, client, name, start: body.start, status: 'scheduled', origin: 'online', note }).token;
     });
     const a = byToken(token);
     notify('Novo agendamento', `${a.name}, ${a.service}, ${when(a.start)}`);
@@ -205,6 +242,21 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     run(`UPDATE appointments SET status = 'cancelled' WHERE token = ?`, params.token);
     notify('Horário cancelado', `${a.name}, ${a.service}, ${when(a.start)}. A vaga abriu.`);
     return byToken(params.token);
+  });
+  route('POST', '/api/appointments/:token/move', ({ params, body, ip }) => {
+    limit(ip, 'book', 12, 36e5);
+    if (!T.isLocal(body.start)) fail(400, 'Horário inválido.');
+    const old = tx(() => {
+      const a = movable(params.token);
+      const [date, time] = body.start.split('T');
+      if (!availability(minutes(a), date, 1, { ignoreId: a.id })[0].slots.some((s) => s.time === time))
+        fail(409, 'Esse horário acabou de ser ocupado. Escolha outro.');
+      run(`UPDATE appointments SET start = ?, end = ?, status = 'scheduled' WHERE id = ?`, body.start, T.addMinutes(body.start, minutes(a)), a.id);
+      return a.start;
+    });
+    const a = byToken(params.token);
+    notify('Horário remarcado', `${a.name}, ${a.service}: de ${when(old)} para ${when(a.start)}.`);
+    return a;
   });
   route('GET', '/api/appointments/:token/evento.ics', ({ params }) => {
     const a = byToken(params.token);
@@ -266,8 +318,8 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   // Assinatura para Google Agenda / Calendário da Apple.
   route('GET', '/calendario/:token.ics', ({ params }) => {
     if (sha(params.token) !== sha(setting('feed'))) fail(404, 'Calendário não encontrado.');
-    const list = all(`SELECT a.token, a.start, a.end, c.name, s.name AS service FROM appointments a
-      JOIN clients c ON c.id = a.client_id JOIN services s ON s.id = a.service_id
+    const list = all(`SELECT a.token, a.start, a.end, c.name, ${LABEL} AS service FROM appointments a
+      JOIN clients c ON c.id = a.client_id
       WHERE a.status != 'cancelled' AND a.start >= ?`, T.addDays(today(), -30));
     return { ics: ics(list.map((a) => ({ ...a, title: `${a.name} · ${a.service}` })), `Agenda ${setting('business').name}`) };
   });
@@ -313,9 +365,13 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   adminRoute('GET', '/notice', () => notice ?? { title: 'Agenda', body: 'Há novidades na sua agenda.' });
   adminRoute('GET', '/backup', () => (backup ? { file: backup() } : fail(404, 'Cópia indisponível.')));
 
-  const APPT = `SELECT a.id, a.token, a.start, a.end, a.status, a.origin, a.note, a.booked_name, a.client_id, a.service_id,
-    c.name, c.phone, s.name AS service FROM appointments a
-    JOIN clients c ON c.id = a.client_id JOIN services s ON s.id = a.service_id`;
+  const APPT = `SELECT a.id, a.token, a.start, a.end, a.status, a.origin, a.note, a.booked_name, a.client_id,
+    a.size, a.price_cents, a.started, a.finished, a.record, c.name, c.phone, ${LABEL} AS service,
+    (SELECT json_group_array(service_id) FROM (SELECT service_id FROM appointment_items WHERE appointment_id = a.id ORDER BY id)) AS services,
+    (SELECT COALESCE(SUM(amount_cents), 0) FROM payments WHERE appointment_id = a.id) AS paid_cents
+    FROM appointments a JOIN clients c ON c.id = a.client_id`;
+  const appts = (tail, ...a) => all(`${APPT} ${tail}`, ...a).map((x) => ({ ...x, services: JSON.parse(x.services) }));
+  const apptById = (id) => appts('WHERE a.id = ?', id)[0] || fail(404, 'Atendimento não encontrado.');
   adminRoute('GET', '/agenda', ({ query }) => {
     const from = query.get('from'), to = query.get('to');
     if (!T.isDate(from) || !T.isDate(to)) fail(400, 'Período inválido.');
@@ -325,7 +381,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
       lastId: get('SELECT COALESCE(MAX(id), 0) AS id FROM appointments').id,
       waiting: get('SELECT COUNT(*) AS n FROM waitlist').n,
       hours: setting('hours'),
-      appointments: all(`${APPT} WHERE a.start < ? AND a.end > ? AND a.status != 'cancelled' ORDER BY a.start`, end, from),
+      appointments: appts(`WHERE a.start < ? AND a.end > ? AND a.status != 'cancelled' ORDER BY a.start`, end, from),
       blocks: all('SELECT * FROM blocks WHERE start < ? AND end > ? ORDER BY start', end, from),
     };
   });
@@ -335,11 +391,17 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     const phone = phoneBR(body.phone);
     const note = text(body.note, 500);
     return tx(() => {
-      const svc = service(body.service_id);
-      assertFree(body.start, T.addMinutes(body.start, svc.duration));
-      const { id } = insertAppointment({ svc, client: clientFor(name, phone), name, start: body.start, status: 'confirmed', origin: 'painel', note });
-      return get(`${APPT} WHERE a.id = ?`, id);
+      const job = plan(body);
+      if (body.price_cents !== undefined) job.price_cents = body.price_cents === null ? null : int(body.price_cents, 0, 1e8, 'preço');
+      assertFree(body.start, T.addMinutes(body.start, job.duration));
+      const { id } = insertAppointment({ job, client: clientFor(name, phone), name, start: body.start, status: 'confirmed', origin: 'painel', note });
+      return apptById(id);
     });
+  });
+  adminRoute('GET', '/slots', ({ query }) => {
+    const from = query.get('from') || today();
+    if (!T.isDate(from)) fail(400, 'Data inválida.');
+    return { days: availability(plan(fromQuery(query)).duration, from, 14, { desk: true, ignoreId: Number(query.get('ignore')) || 0 }) };
   });
   adminRoute('PATCH', '/appointments/:id', ({ params, body }) => tx(() => {
     const a = get('SELECT * FROM appointments WHERE id = ?', params.id) || fail(404, 'Atendimento não encontrado.');
@@ -347,21 +409,93 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     if (!['scheduled', 'confirmed', 'done', 'no_show', 'cancelled'].includes(status)) fail(400, 'Situação inválida.');
     const start = body.start ?? a.start;
     if (!T.isLocal(start)) fail(400, 'Horário inválido.');
-    const length = Date.parse(`${a.end}:00Z`) - Date.parse(`${a.start}:00Z`);
-    const end = T.addMinutes(start, length / 60000);
-    if (status !== 'cancelled') assertFree(start, end, a.id);
-    run('UPDATE appointments SET status = ?, start = ?, end = ?, note = ? WHERE id = ?',
-      status, start, end, body.note === undefined ? a.note : text(body.note, 500), a.id);
-    return get(`${APPT} WHERE a.id = ?`, a.id);
+    // Trocar procedimentos ou comprimento recalcula tempo e preço, salvo se vierem ajustados à mão.
+    const job = body.services ? plan(body) : null;
+    const length = body.duration === undefined ? job?.duration ?? minutes(a) : int(body.duration, 5, 720, 'duração');
+    let price = job ? job.price_cents : a.price_cents;
+    if (body.price_cents !== undefined) price = body.price_cents === null ? null : int(body.price_cents, 0, 1e8, 'preço');
+    const paid = get('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM payments WHERE appointment_id = ?', a.id).n;
+    if (paid > 0 && ['cancelled', 'no_show'].includes(status)) fail(409, 'Há pagamento registrado. Remova o pagamento antes.');
+    if (paid > (price ?? 0) && paid > 0) fail(409, 'O valor não pode ficar menor que o já recebido.');
+    const end = T.addMinutes(start, length);
+    if (status !== 'cancelled' && (start !== a.start || end !== a.end || a.status === 'cancelled')) assertFree(start, end, a.id);
+    const started = body.started === undefined ? a.started : body.started ? a.started ?? localNow() : null;
+    run('UPDATE appointments SET status = ?, start = ?, end = ?, note = ?, record = ?, price_cents = ?, size = ?, service_id = ?, started = ?, finished = ? WHERE id = ?',
+      status, start, end, body.note === undefined ? a.note : text(body.note, 500), body.record === undefined ? a.record : text(body.record, 3000),
+      price, job ? job.size : a.size, job ? job.items[0].service_id : a.service_id, started, status === 'done' ? a.finished ?? localNow() : null, a.id);
+    if (job) saveItems(a.id, job.items);
+    return apptById(a.id);
   }));
+
+  // ---------- atendimento e caixa ----------
+  function pay(id, list) {
+    const a = apptById(id);
+    if (!Array.isArray(list) || list.length > 6) fail(400, 'Confira os pagamentos.');
+    const pricing = setting('pricing');
+    let total = a.paid_cents;
+    for (const p of list) {
+      if (!Object.hasOwn(METHODS, p?.method)) fail(400, 'Escolha a forma de pagamento.');
+      const amount = int(p.amount_cents, 1, 1e8, 'pagamento');
+      total += amount;
+      run('INSERT INTO payments (appointment_id, at, method, amount_cents, fee_cents, label) VALUES (?,?,?,?,?,?)',
+        id, localNow(), p.method, amount, Math.round((amount * (pricing.fees[p.method] + pricing.tax)) / 100), a.service);
+    }
+    if (total > (a.price_cents ?? 0)) fail(400, 'O valor recebido passou do total do atendimento.');
+  }
+  /** Primeiro bom horário perto da data ideal de retorno, no mesmo dia da semana e hora quando der. */
+  function nextVisit(a) {
+    const days = get(`SELECT MIN(s.return_days) AS n FROM appointment_items i JOIN services s ON s.id = i.service_id
+      WHERE i.appointment_id = ? AND s.return_days > 0`, a.id).n;
+    if (!days) return null;
+    const due = T.addDays(a.start.slice(0, 10), days), from = T.addDays(due, -3);
+    const services = all(`SELECT s.id, s.duration FROM appointment_items i JOIN services s ON s.id = i.service_id
+      WHERE i.appointment_id = ? AND s.return_days = ?`, a.id, days);
+    const gap = (d, t) => Math.abs(Date.parse(d) - Date.parse(due)) / 864e5 * 60 + (T.weekday(d) === T.weekday(a.start.slice(0, 10)) ? 0 : 200)
+      + Math.abs(T.toMin(t) - T.toMin(a.start.slice(11)));
+    const options = availability(services.reduce((n, s) => n + s.duration, 0), from < today() ? today() : from, 14, { desk: true })
+      .flatMap((d) => d.slots.map((s) => ({ start: `${d.date}T${s.time}`, score: gap(d.date, s.time) - (s.best ? 20 : 0) })));
+    options.sort((x, y) => x.score - y.score);
+    return options.length ? { start: options[0].start, services: services.map((s) => s.id) } : null;
+  }
+  adminRoute('POST', '/appointments/:id/finish', ({ params, body }) => tx(() => {
+    const a = apptById(params.id);
+    if (['cancelled', 'done'].includes(a.status)) fail(409, 'Este atendimento já foi encerrado.');
+    run(`UPDATE appointments SET status = 'done', finished = ?, price_cents = ?, record = ? WHERE id = ?`,
+      localNow(), int(body.price_cents, 0, 1e8, 'valor'), text(body.record, 3000), a.id);
+    pay(a.id, body.payments ?? []);
+    return { appointment: apptById(a.id), next: nextVisit(a) };
+  }));
+  adminRoute('GET', '/appointments/:id/payments', ({ params }) => all('SELECT id, at, method, amount_cents FROM payments WHERE appointment_id = ? ORDER BY id', params.id));
+  adminRoute('POST', '/appointments/:id/payments', ({ params, body }) => tx(() => { pay(params.id, [body]); return apptById(params.id); }));
+  adminRoute('DELETE', '/payments/:id', ({ params }) => { run('DELETE FROM payments WHERE id = ?', params.id); return { ok: true }; });
+  adminRoute('GET', '/caixa', ({ query }) => {
+    const from = query.get('from'), to = query.get('to');
+    if (!T.isDate(from) || !T.isDate(to)) fail(400, 'Período inválido.');
+    const end = T.addDays(to, 1);
+    const sums = get('SELECT COALESCE(SUM(amount_cents), 0) AS received, COALESCE(SUM(fee_cents), 0) AS fees FROM payments WHERE at >= ? AND at < ?', from, end);
+    const work = get(`SELECT COUNT(DISTINCT a.id) AS visits, COALESCE(SUM(i.cost_cents), 0) AS cost FROM appointments a
+      LEFT JOIN appointment_items i ON i.appointment_id = a.id WHERE a.status = 'done' AND a.start >= ? AND a.start < ?`, from, end);
+    return {
+      ...sums, ...work,
+      expected: get(`SELECT COALESCE(SUM(price_cents), 0) AS n FROM appointments WHERE status IN ('scheduled','confirmed') AND start >= ? AND start < ?`, from, end).n,
+      methods: all('SELECT method, SUM(amount_cents) AS total FROM payments WHERE at >= ? AND at < ? GROUP BY method ORDER BY total DESC', from, end),
+      services: all(`WITH parts AS (SELECT appointment_id, SUM(price_cents) AS sum, COUNT(*) AS n FROM appointment_items GROUP BY appointment_id)
+        -- O valor final cobrado é repartido entre os procedimentos, na proporção do preço de cada um.
+        SELECT i.name, COUNT(*) AS n, CAST(ROUND(SUM(a.price_cents * CASE WHEN p.sum > 0 THEN COALESCE(i.price_cents, 0) * 1.0 / p.sum ELSE 1.0 / p.n END)) AS INTEGER) AS total
+        FROM appointment_items i JOIN appointments a ON a.id = i.appointment_id JOIN parts p ON p.appointment_id = a.id
+        WHERE a.status = 'done' AND a.start >= ? AND a.start < ? GROUP BY i.service_id ORDER BY total DESC, n DESC LIMIT 8`, from, end),
+      open: appts(`WHERE a.status = 'done' AND a.price_cents > (SELECT COALESCE(SUM(amount_cents), 0) FROM payments WHERE appointment_id = a.id) ORDER BY a.start DESC LIMIT 50`),
+    };
+  });
 
   adminRoute('GET', '/clients', () => all(`SELECT c.*,
       (SELECT MAX(start) FROM appointments WHERE client_id = c.id AND status = 'done') AS last_visit,
       (SELECT MIN(start) FROM appointments WHERE client_id = c.id AND status IN ('scheduled','confirmed') AND start >= ?) AS next_visit,
       (SELECT COUNT(*) FROM appointments WHERE client_id = c.id AND status = 'done') AS visits,
-      (SELECT COUNT(*) FROM appointments WHERE client_id = c.id AND status = 'no_show') AS no_shows
+      (SELECT COUNT(*) FROM appointments WHERE client_id = c.id AND status = 'no_show') AS no_shows,
+      (SELECT COALESCE(SUM(p.amount_cents), 0) FROM payments p JOIN appointments a ON a.id = p.appointment_id WHERE a.client_id = c.id) AS spent_cents
     FROM clients c ORDER BY c.name COLLATE NOCASE`, localNow()));
-  adminRoute('GET', '/clients/:id/history', ({ params }) => all(`${APPT} WHERE a.client_id = ? ORDER BY a.start DESC LIMIT 50`, params.id));
+  adminRoute('GET', '/clients/:id/history', ({ params }) => appts('WHERE a.client_id = ? ORDER BY a.start DESC LIMIT 50', params.id));
   adminRoute('PATCH', '/clients/:id', ({ params, body }) => {
     const phone = phoneBR(body.phone);
     if (get('SELECT 1 FROM clients WHERE phone = ? AND id != ?', phone, params.id)) fail(409, 'Outro cliente já usa esse telefone.');
@@ -380,13 +514,16 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
 
   adminRoute('GET', '/radar', () => ({
     // Quem já passou (ou está a 7 dias) da data ideal de retorno e não tem nada marcado.
-    returns: all(`SELECT c.id, c.name, c.phone, s.name AS service, MAX(a.start) AS last_visit,
-        date(a.start, '+' || s.return_days || ' days') AS due
-      FROM appointments a JOIN clients c ON c.id = a.client_id JOIN services s ON s.id = a.service_id
-      WHERE a.status = 'done' AND NOT EXISTS (SELECT 1 FROM appointments f WHERE f.client_id = c.id
-        AND f.status IN ('scheduled','confirmed') AND f.start >= ?)
-      GROUP BY c.id HAVING s.return_days > 0 AND due <= ? ORDER BY due`, localNow(), T.addDays(today(), 7)),
-    pending: all(`${APPT} WHERE a.status = 'scheduled' AND a.start >= ? ORDER BY a.start`, localNow()),
+    returns: all(`WITH last AS (SELECT id, client_id, MAX(start) AS start FROM appointments WHERE status = 'done' GROUP BY client_id),
+      due AS (SELECT a.id, a.client_id, a.start, (SELECT MIN(s.return_days) FROM appointment_items i JOIN services s ON s.id = i.service_id
+        WHERE i.appointment_id = a.id AND s.return_days > 0) AS days FROM last a)
+      SELECT c.id, c.name, c.phone, ${LABEL} AS service, a.start AS last_visit, date(a.start, '+' || a.days || ' days') AS due
+      FROM due a JOIN clients c ON c.id = a.client_id
+      WHERE a.days > 0 AND due <= ? AND NOT EXISTS (SELECT 1 FROM appointments f WHERE f.client_id = c.id
+        AND f.status IN ('scheduled','confirmed') AND f.start >= ?) ORDER BY due`, T.addDays(today(), 7), localNow()),
+    pending: appts(`WHERE a.status = 'scheduled' AND a.start >= ? ORDER BY a.start`, localNow()),
+    // Passou do horário e ninguém disse se aconteceu.
+    unclosed: appts(`WHERE a.status IN ('scheduled','confirmed') AND a.end < ? ORDER BY a.start DESC LIMIT 30`, localNow()),
     waitlist: all('SELECT w.*, s.name AS service FROM waitlist w JOIN services s ON s.id = w.service_id ORDER BY w.id'),
   }));
   adminRoute('DELETE', '/waitlist/:id', ({ params }) => { run('DELETE FROM waitlist WHERE id = ?', params.id); return { ok: true }; });
@@ -399,18 +536,43 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   adminRoute('DELETE', '/blocks/:id', ({ params }) => { run('DELETE FROM blocks WHERE id = ?', params.id); return { ok: true }; });
 
   const serviceFields = (b) => [
-    text(b.name, 80, 'nome do serviço'), text(b.description, 300), int(b.duration, 5, 600, 'duração'),
-    b.price_cents == null ? null : int(b.price_cents, 0, 1e8, 'preço'), int(b.return_days ?? 0, 0, 730, 'retorno'), b.active === false ? 0 : 1,
+    text(b.name, 80, 'nome do procedimento'), text(b.description, 300), text(b.category, 40), int(b.duration, 5, 600, 'duração'),
+    b.price_cents == null ? null : int(b.price_cents, 0, 1e8, 'preço'), int(b.cost_cents ?? 0, 0, 1e8, 'custo de material'),
+    b.sized === true ? 1 : 0, int(b.return_days ?? 0, 0, 730, 'retorno'), b.active === false ? 0 : 1,
   ];
-  adminRoute('GET', '/services', () => all('SELECT * FROM services ORDER BY active DESC, id'));
+  // `real` é a duração média medida nos atendimentos com início e fim registrados (mínimo de 3).
+  adminRoute('GET', '/services', () => all(`SELECT s.*, (SELECT CASE WHEN COUNT(*) >= 3 THEN CAST(AVG(m) AS INTEGER) END FROM (
+      SELECT (julianday(a.finished) - julianday(a.started)) * 1440 AS m FROM appointments a WHERE a.service_id = s.id AND a.status = 'done'
+      AND a.size = '' AND a.started IS NOT NULL AND (SELECT COUNT(*) FROM appointment_items WHERE appointment_id = a.id) = 1
+      AND m BETWEEN 5 AND 720 ORDER BY a.start DESC LIMIT 20)) AS real FROM services s ORDER BY active DESC, category COLLATE NOCASE, id`));
   adminRoute('POST', '/services', ({ body }) => {
-    run('INSERT INTO services (name, description, duration, price_cents, return_days, active) VALUES (?,?,?,?,?,?)', ...serviceFields(body));
+    run('INSERT INTO services (name, description, category, duration, price_cents, cost_cents, sized, return_days, active) VALUES (?,?,?,?,?,?,?,?,?)', ...serviceFields(body));
     return { ok: true };
   });
   adminRoute('PATCH', '/services/:id', ({ params, body }) => {
-    const r = run('UPDATE services SET name=?, description=?, duration=?, price_cents=?, return_days=?, active=? WHERE id=?', ...serviceFields(body), params.id);
-    if (!r.changes) fail(404, 'Serviço não encontrado.');
+    const r = run('UPDATE services SET name=?, description=?, category=?, duration=?, price_cents=?, cost_cents=?, sized=?, return_days=?, active=? WHERE id=?', ...serviceFields(body), params.id);
+    if (!r.changes) fail(404, 'Procedimento não encontrado.');
     return { ok: true };
+  });
+  // Reajuste geral, arredondado para real inteiro. Horários já marcados mantêm o preço combinado.
+  adminRoute('POST', '/services/adjust', ({ body }) => {
+    const pct = int(body.pct, -50, 100, 'reajuste');
+    return { changed: Number(run('UPDATE services SET price_cents = CAST(ROUND(price_cents * (100 + ?) / 10000.0) AS INTEGER) * 100 WHERE price_cents > 0 AND active = 1', pct).changes) };
+  });
+  adminRoute('GET', '/pricing', () => setting('pricing'));
+  adminRoute('PUT', '/pricing', ({ body }) => {
+    const pct = (v, max, label) => (typeof v === 'number' && v >= 0 && v <= max ? Math.round(v * 100) / 100 : fail(400, `Valor inválido: ${label}.`));
+    if (!Array.isArray(body.sizes) || body.sizes.length > 6) fail(400, 'Confira os comprimentos.');
+    const next = {
+      monthly_cents: int(body.monthly_cents, 0, 1e9, 'despesas do mês'), income_cents: int(body.income_cents, 0, 1e9, 'quanto quer receber'),
+      hours: int(body.hours, 0, 744, 'horas por mês'), tax: pct(body.tax, 40, 'imposto'), margin: pct(body.margin, 80, 'margem'),
+      fees: Object.fromEntries(Object.keys(METHODS).map((m) => [m, pct(body.fees?.[m], 30, `taxa de ${METHODS[m]}`)])),
+      sizes: body.sizes.map((s) => ({ name: text(s?.name, 30, 'nome do comprimento'), pct: int(s.pct, 0, 300, 'acréscimo'), minutes: int(s.minutes, 0, 240, 'minutos a mais') })),
+    };
+    if (new Set(next.sizes.map((s) => s.name)).size !== next.sizes.length) fail(400, 'Há dois comprimentos com o mesmo nome.');
+    if (next.tax + Math.max(...Object.values(next.fees)) + next.margin > 90) fail(400, 'Impostos, taxas e margem somam demais. Reduza algum deles.');
+    save('pricing', next);
+    return next;
   });
 
   adminRoute('GET', '/settings', () => ({
