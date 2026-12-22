@@ -12,7 +12,8 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 
 if [ ! -f .env ]; then
-  read -rp "Domínio da agenda (ex.: agenda.seusite.com.br): " DOMAIN
+  # Pode vir pronto: sudo DOMAIN=agenda.seusite.com.br bash deploy/instalar.sh
+  [ -n "${DOMAIN:-}" ] || read -rp "Domínio da agenda (ex.: agenda.seusite.com.br): " DOMAIN
   read -rp "E-mail para entrar no painel: " ADMIN_EMAIL
   [[ "$DOMAIN" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || { echo "Domínio inválido. Informe sem https:// e sem barras."; exit 1; }
   [[ "$ADMIN_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || { echo "E-mail inválido."; exit 1; }
