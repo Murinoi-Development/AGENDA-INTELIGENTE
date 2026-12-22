@@ -46,6 +46,21 @@ class Composicao(unittest.TestCase):
         self.assertGreater(iou, 0.95)
         self.assertLess(np.abs(r[c.erodir(cg == c.CABELO, 6)].mean(0) - [200, 150, 60]).max(), 12)
 
+    def test_aceita_contraste_diferente(self):
+        original, co = cena(120)
+        nova, cg = cena(40, (200, 150, 60))
+        forte = np.clip((nova.astype(float) - 128) * 1.35 + 122, 0, 255).astype(np.uint8)
+        r, _ = c.compor(original, forte, co, cg)
+        self.assertLess(np.abs(r[c.erodir(cg == c.CABELO, 6)].mean(0) - [200, 150, 60]).max(), 22)
+
+    def test_recusa_cabelo_cortado_pela_borda(self):
+        original, co = cena(120)
+        nova, cg = cena(40, (200, 150, 60))
+        m = np.float32([[1.2, 0, -48], [0, 1.2, -110]])
+        r = cv2.warpAffine(nova, m, (480, 640), borderMode=cv2.BORDER_REPLICATE)
+        with self.assertRaisesRegex(c.RostoAlterado, "borda"):
+            c.compor(original, r, co, cv2.warpAffine(cg, m, (480, 640), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE))
+
     def test_recusa_rosto_alterado_ou_muito_deslocado(self):
         original, co = cena()
         ruim = original.copy()
@@ -121,12 +136,12 @@ class Fluxo(unittest.TestCase):
         def gerar(imagens, instrucao, semente, modo):
             chamadas.append((len(imagens), semente, modo))
             cliente = imagens[0]
-            if len(imagens) == 1:  # retirada: a primeira tentativa não tira nada
+            if "Remove all the hair" in instrucao:  # a primeira tentativa não tira nada
                 return cliente if semente == 0 else Image.fromarray(cena(-120, (90, 120, 150))[0]).resize(cliente.size)
-            self.assertIn("Short copper hair.", instrucao)
-            if "new haircut" in instrucao:  # etapa da cor: recebe o corte já pintado
+            if "painted in as a guide" in instrucao:  # acabamento: recebe o corte já pintado
                 self.assertIn("golden", instrucao)
                 return cliente if semente else Image.fromarray(cena(40, (150, 60, 30))[0]).resize(cliente.size)
+            self.assertIn("Short copper hair.", instrucao)
             self.assertIn("hair was removed", instrucao)
             if semente == 0:
                 return Image.new("RGB", cliente.size)  # versão estragada
@@ -145,9 +160,9 @@ class Fluxo(unittest.TestCase):
             self.assertTrue(caso.sem_cabelo)
             opcoes, _ = caso.criar(versoes=2)
         saida = opcoes[0]
-        self.assertEqual(chamadas, [(1, 0, "rapido"), (1, 1, "rapido"), (2, 0, "rapido"), (2, 0, "qualidade"), (2, 1, "rapido"),
-                                    (2, 1, "qualidade"), (2, 0, "qualidade"), (2, 1, "qualidade")])
-        self.assertEqual(len(caso.cortes), 2)
+        self.assertEqual(chamadas, [(1, 0, "rapido"), (1, 1, "rapido"), (2, 0, "qualidade"), (2, 0, "rapido"), (2, 1, "rapido"),
+                                    (2, 2, "rapido"), (1, 0, "qualidade"), (1, 1, "qualidade")])
+        self.assertEqual((len(caso.cortes), len(caso.recusas)), (2, 2))
         r = np.asarray(Image.open(io.BytesIO(saida)))
         self.assertEqual(r.shape, self.atual.shape)
         self.assertGreater(r[95:105, 155:165, 0].mean(), 140)  # clareou: antes era 40
@@ -189,7 +204,7 @@ class Fluxo(unittest.TestCase):
         curto, longo = c.comprimento(cena(-40)[1]), c.comprimento(cena(110)[1])
         self.assertLess(curto, -0.8)
         self.assertGreater(longo, 0.4)
-        self.assertIn("neck completely bare", worker.frase_comprimento(curto))
+        self.assertIn("completely bare", worker.frase_comprimento(curto))
         cortada = cena(110)[1][:400]  # cabelo sai da foto: não dá para medir
         self.assertIsNone(c.comprimento(cortada))
 

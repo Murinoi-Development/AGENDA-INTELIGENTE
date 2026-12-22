@@ -114,6 +114,10 @@ class MapaCor:
         self.media = np.median(lab[fino], axis=0)
         ordem = lab[fino][np.argsort(lab[fino][:, 0], kind="stable")]
         self.tons = np.array([np.median(p, axis=0) for p in np.array_split(ordem, 8)])  # do fio escuro ao claro
+        # Como os fios variam em torno da cor local: do mais escuro ao mais claro, com o tom que cada um tem.
+        sobra = (lab - _suave(lab, cabelo, 10))[fino]
+        sobra = sobra[np.argsort(sobra[:, 0], kind="stable")]
+        self.fios = np.array([p.mean(axis=0) for p in np.array_split(sobra, 24)])
         self.mapa = None
         cabeca = _cabeca(classes)
         if cabeca is None:
@@ -168,13 +172,13 @@ class MapaCor:
             posicao = np.searchsorted(ordenado, lab[..., 0]) / len(ordenado)
             novo = np.stack([np.interp(posicao, (np.arange(8) + 0.5) / 8, self.tons[:, i]) for i in range(3)], axis=-1)
         else:
-            # Relevo proporcional à luz: ao clarear um cabelo escuro, os fios continuam visíveis.
-            media = _suave(lab, cabelo)[..., 0]
-            detalhe = (lab[..., 0] - media) * np.clip(alvo[..., 0] / np.maximum(media, 8), 0.7, 2.2)
-            novo = alvo.copy()
-            novo[..., 0] += detalhe
-            # Fios claros são um pouco mais saturados que as sombras, como em cabelo real.
-            novo[..., 1:] *= np.clip(1 + detalhe / 60, 0.6, 1.4)[..., None]
+            detalhe = lab[..., 0] - _suave(lab, cabelo, 10)[..., 0]
+            forca = np.sqrt(_suave((detalhe ** 2)[..., None], cabelo, 10)[..., 0])
+            detalhe /= np.maximum(forca, 0.8)
+            ordenado = np.sort(detalhe[cabelo])
+            posicao = np.searchsorted(ordenado, detalhe) / len(ordenado)
+            eixo = (np.arange(len(self.fios)) + 0.5) / len(self.fios)
+            novo = alvo + np.stack([np.interp(posicao, eixo, self.fios[:, i]) for i in range(3)], axis=-1)
         pintada = np.clip(cv2.cvtColor(novo.astype(np.float32), cv2.COLOR_LAB2RGB) * 255, 0, 255)
         peso = cv2.GaussianBlur(cabelo.astype(np.float32), (0, 0), 2)[..., None]
         return np.clip(pintada * peso + rgb * (1 - peso) + 0.5, 0, 255).astype(np.uint8)
@@ -198,11 +202,12 @@ def _cabeca(classes):
     return (x0 + x1) / 2, queixo, x1 - x0
 
 
-def _suave(lab, cabelo):
-    """Cor local do cabelo, sem os fios e sem misturar pele ou fundo."""
+def _suave(valores, cabelo, fator=25):
+    """Média local dentro do cabelo, sem os fios e sem misturar pele ou fundo."""
     m = cabelo.astype(np.float32)
-    sigma = max(3.0, np.sqrt(m.sum()) / 25)
-    return cv2.GaussianBlur(lab * m[..., None], (0, 0), sigma) / np.maximum(cv2.GaussianBlur(m, (0, 0), sigma), 1e-3)[..., None]
+    sigma = max(3.0, np.sqrt(m.sum()) / fator)
+    soma = cv2.GaussianBlur((valores * m[..., None]).astype(np.float32), (0, 0), sigma).reshape(valores.shape)
+    return soma / np.maximum(cv2.GaussianBlur(m, (0, 0), sigma), 1e-3)[..., None]
 
 
 def limpar_cabelo(cabelo):
@@ -244,7 +249,8 @@ def alinhar(original, gerada, classes_o, classes_g):
     if m is None or dentro.sum() < 12:
         return gerada, classes_g, valida
     escala, giro = np.hypot(m[0, 0], m[1, 0]), abs(np.degrees(np.arctan2(m[1, 0], m[0, 0])))
-    if not 0.85 < escala < 1.15 or giro > 6 or np.abs(m[:, 2]).max() > 0.2 * max(h, w):
+    centro = m @ (w / 2, h / 2, 1) - (w / 2, h / 2)
+    if not 0.65 < escala < 1.5 or giro > 8 or np.abs(centro).max() > 0.3 * max(h, w):
         return gerada, classes_g, valida
     return (cv2.warpAffine(gerada, m, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE),
             cv2.warpAffine(classes_g, m, (w, h), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE),
@@ -256,6 +262,10 @@ def igualar_luz(original, gerada, classes_o, classes_g):
     fixo = ~dilatar((classes_o == CABELO) | (classes_g == CABELO), 6) & (classes_o == classes_g)
     if fixo.sum() < 500:
         return gerada
+    # O modelo costuma devolver a foto com mais contraste e saturação: desfaz isso também no cabelo.
+    o, g = original[fixo].astype(np.float32), gerada[fixo].astype(np.float32)
+    ganho = np.clip(((o - o.mean(0)) * (g - g.mean(0))).sum(0) / np.maximum(((g - g.mean(0)) ** 2).sum(0), 1), 0.65, 1.2)
+    gerada = np.clip((gerada - g.mean(0)) * ganho + o.mean(0), 0, 255)
     peso = fixo.astype(np.float32)
     sigma = max(original.shape[:2]) / 12
     dif = (original.astype(np.float32) - gerada) * peso[..., None]
@@ -276,10 +286,12 @@ def conferir_rosto(original, gerada, classes_o, classes_g, raio):
     nucleo = erodir(visivel, raio)
     if not nucleo.any():
         raise RostoAlterado("rosto pequeno")
-    dif = gerada[nucleo].astype(np.float32) - original[nucleo].astype(np.float32)
-    dif -= dif.mean(axis=0)
-    if np.abs(dif).mean() > 16:
-        raise RostoAlterado("traços alterados")
+    # Compara o desenho dos traços, e não o brilho: contraste diferente não é rosto diferente.
+    a, b = (cv2.GaussianBlur(cv2.cvtColor(i, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), max(1, raio / 1.6))[nucleo] for i in (original, gerada))
+    a, b = a - a.mean(), b - b.mean()
+    semelhanca = float((a * b).sum() / max(np.sqrt((a * a).sum() * (b * b).sum()), 1e-6))
+    if semelhanca < 0.88:
+        raise RostoAlterado(f"traços alterados ({semelhanca:.2f})")
 
 
 def compor(original, gerada, classes_o, classes_g, sem_cabelo=False):
@@ -292,6 +304,9 @@ def compor(original, gerada, classes_o, classes_g, sem_cabelo=False):
     raio = max(2, round(min(original.shape[:2]) / 200))
     conferir_rosto(original, gerada, classes_o, classes_g, raio)
     antes, depois = classes_o == CABELO, classes_g == CABELO
+    if (depois & ~valida).sum() > 0.01 * depois.sum():
+        raise RostoAlterado("cabelo cortado pela borda")
+    depois &= valida
     if sem_cabelo:
         if depois.sum() > 0.12 * antes.sum():
             raise RostoAlterado("cabelo atual não saiu por completo")
@@ -301,9 +316,12 @@ def compor(original, gerada, classes_o, classes_g, sem_cabelo=False):
     # Fios finos da franja antiga passam despercebidos na máscara: a testa vem da versão nova.
     testa = acima_dos_olhos(classes_o, 0.72) & dilatar(classes_o == ROSTO, raio)
     pele &= ~testa
-    # Folga maior no cabelo antigo: fios soltos fora da máscara não podem sobrar.
-    muda = (dilatar(antes, 10 * raio) | dilatar(depois, 3 * raio) | testa) & ~pele & erodir(valida, raio)
+    muda = (dilatar(antes | depois, 3 * raio) | testa) & ~pele & erodir(valida, raio)
     peso = cv2.GaussianBlur(muda.astype(np.float32), (0, 0), raio)[..., None]
+    # Folga maior no cabelo antigo, com borda bem suave: não sobram fios soltos nem contorno no fundo.
+    amplo = cv2.GaussianBlur(dilatar(antes, 16 * raio).astype(np.float32), (0, 0), 6 * raio)
+    amplo *= 1 - cv2.GaussianBlur(pele.astype(np.float32), (0, 0), raio)
+    peso = np.maximum(peso, amplo[..., None])
     peso[~valida] = 0
     saida = gerada * peso + original * (1 - peso)
     return np.clip(saida + 0.5, 0, 255).astype(np.uint8), depois

@@ -108,7 +108,8 @@ def ajustar(atual, escolhida, pedido):
 
     try:
         caso = worker.Ajuste(atual, escolhida, pedido, worker.abrir_segmentador(), worker.Motor())
-        return caso.criar(), f"Entendi: {caso.instrucao}"
+        novas = caso.criar()
+        return novas, "\n".join([f"Entendi: {caso.instrucao}", *caso.recusas])
     except worker.FotoInadequada as e:
         return [], str(e)
 
@@ -136,6 +137,8 @@ def mudar(escolhida: str, pedido: str):
     fotos = ler(str(pasta / f"{marca}-hoje.jpg"), escolhida)
     novas, aviso = ajustar.remote(*fotos, pedido)
     print(aviso)
+    with open(pasta / f"{marca}-ajustes.txt", "a", encoding="utf-8") as registro:
+        registro.write(f"{Path(escolhida).name}\nPedido: {pedido}\n{aviso}\n\n")
     # Também são opções: dá para ajustar de novo a partir delas.
     for i, dados in enumerate(novas, 1):
         nome = f"{marca}-opcao-{time.strftime('%H%M%S')}-{i}.jpg"

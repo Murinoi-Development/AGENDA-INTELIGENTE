@@ -10,6 +10,7 @@ import random
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -48,11 +49,10 @@ APLICAR = (
     "Keep the client's face, expression, skin texture, makeup, clothing, body, framing and background exactly unchanged. Real unretouched photograph."
 )
 COLORIR = (
-    "Picture 1 is a client with a new haircut. Picture 2 is the hair color reference, with the face blurred on purpose. "
-    "Recolor the hair in Picture 1 so each color sits in the same place as in Picture 2, including any lighter section on one side only. Colors measured in Picture 2: {cor}. "
-    "Keep a clear contrast between the lighter and the darker zones, with soft natural transitions, like the work of a master colorist. {descricao}"
-    "Keep the haircut, length, fringe and shape of the hair in Picture 1. Refine it into real human hair photographed with the same camera and light: "
-    "thousands of fine irregular strands, natural sheen, a few flyaway hairs, soft roots, natural shadow on the skin. "
+    "Picture 1 is a client with a new haircut whose color was painted in as a guide. Turn that hair into real human hair, "
+    "keeping every color exactly where it is: {cor}. Keep a clear contrast between lighter and darker sections, with soft natural transitions, like the work of a master colorist. "
+    "Keep the haircut, length, fringe and shape of the hair. Photographed with the same camera and light as the rest of the picture: "
+    "thousands of fine irregular strands, soft natural sheen, a few flyaway hairs, soft roots, natural shadow on the skin. "
     "Keep the face, expression, skin texture, makeup, clothing, framing and background exactly unchanged. Real unretouched photograph."
 )
 INTERPRETAR = (
@@ -138,7 +138,7 @@ class Motor:
             ajuste = {"num_inference_steps": 4, "true_cfg_scale": 1.0}
         else:
             self.pipe.disable_lora()
-            ajuste = {"num_inference_steps": 40, "true_cfg_scale": 4.0, "negative_prompt": EVITAR}
+            ajuste = {"num_inference_steps": 30, "true_cfg_scale": 4.0, "negative_prompt": EVITAR}
         with torch.inference_mode():
             return self.pipe(image=imagens, prompt=instrucao, width=imagens[0].width, height=imagens[0].height,
                              generator=torch.Generator("cpu").manual_seed(semente), **ajuste).images[0].convert("RGB")
@@ -153,19 +153,25 @@ class Motor:
         entrada = processador(text=[texto], images=[imagem], return_tensors="pt").to(self.pipe._execution_device)
         with torch.inference_mode():
             saida = leitor.generate(**entrada, max_new_tokens=limite, do_sample=False, eos_token_id=fim, pad_token_id=fim)
-        return " ".join(processador.tokenizer.decode(saida[0, entrada["input_ids"].shape[1]:], skip_special_tokens=True).split())
+        lido = processador.tokenizer.decode(saida[0, entrada["input_ids"].shape[1]:], skip_special_tokens=True)
+        # Troca aspas curvas, travessões e acentos por equivalentes simples.
+        lido = lido.translate(str.maketrans("‘’“”–—", "''\"\"--"))
+        return " ".join(unicodedata.normalize("NFKD", lido).encode("ascii", "ignore").decode().split())
 
     def descrever(self, imagem):
         """Lê corte, comprimento, textura e cor do exemplo. Sem certeza, devolve vazio."""
         lido = self._perguntar(imagem, OBSERVAR, 220)
-        return lido if lido.isascii() and "hair" in lido.lower() and len(lido) > 60 else ""
+        if len(lido) > 60 and re.search(r"hair|cut|fringe|bangs|layer|length", lido.lower()):
+            return lido
+        print(f"Leitura do exemplo recusada: {lido[:200]!r}", flush=True)
+        return ""
 
     def interpretar(self, imagem, pedido):
         """Transforma o pedido da cliente em instrução de edição. Vazio se não for sobre cabelo."""
         pedido = re.sub(r"[<>|{}]", " ", pedido)[:300]  # sem marcas de controle do modelo
         lido = self._perguntar(imagem, INTERPRETAR.format(pedido=pedido), 120)
         achado = re.match(r"HAIR:\s*(.{8,500})", lido)
-        return achado[1] if achado and lido.isascii() else ""
+        return achado[1] if achado else ""
 
 
 def abrir_comparador():
@@ -203,7 +209,7 @@ def ajustar(imagem, pixels=1024 * 1024):
 def frase_comprimento(r):
     if r is None:
         return ""
-    for teto, onde in ((-0.3, "The hair is very short: it ends around the ears and leaves the neck completely bare. "),
+    for teto, onde in ((-0.3, "The hair is very short: it ends around the ears, the nape is cropped close, and no hair falls below the earlobes or touches the neck, which is completely bare. "),
                        (0.1, "The hair is short: it ends at the jaw and leaves the neck bare. "),
                        (0.55, "The hair ends at mid neck, above the shoulders. "), (1.1, "The hair ends at the shoulders. "),
                        (1.9, "The hair ends at the upper chest. ")):
@@ -216,7 +222,7 @@ class Cliente:
     """A foto real da cliente: recorta a cabeça, gera sobre ela e devolve tudo o que não é cabelo intacto."""
 
     def __init__(self, foto, segmentar, motor):
-        self.segmentar, self.motor = segmentar, motor
+        self.segmentar, self.motor, self.recusas = segmentar, motor, []
         self.original, classes = foto, segmentar(foto)
         if (classes == ROSTO).mean() < 0.01:
             raise FotoInadequada("Não encontramos seu rosto na foto de hoje. Tire de frente, com boa luz.")
@@ -231,7 +237,8 @@ class Cliente:
         try:
             return compor(self.base, gerada, self.classes, self.segmentar(gerada))
         except RostoAlterado as e:
-            print(f"versão descartada ({modo} {semente + 1}): {e}", flush=True)
+            self.recusas.append(f"descartada ({len(imagens)} foto(s), {modo}): {e}")
+            print(self.recusas[-1], flush=True)
             return None
 
     def _devolver(self, final):
@@ -320,9 +327,11 @@ class Caso(Cliente):
 
         # 1. Corte. O modo rápido segue melhor o desenho do exemplo; o completo faz fios mais naturais. Os dois concorrem.
         self.cortes, relatorio = [], [f"cores medidas: {cor}"]
-        tentativas = [(s, m) for s in range(versoes) for m in ("rapido", "qualidade")] + [(s, "rapido") for s in range(versoes, versoes + 3)]
+        tentativas = [(0, "qualidade")] + [(s, "rapido") for s in range(versoes + 1)]
+        certas = len(tentativas)
+        tentativas += [(s, "rapido") for s in range(versoes + 1, versoes + 4)]
         for i, (semente, modo) in enumerate(tentativas):
-            if i >= 2 * versoes and self.cortes:
+            if i >= certas and self.cortes:
                 break
             feita = self._gerar([self.partida, self.guia], instrucao, semente, modo)
             if feita:
@@ -342,17 +351,21 @@ class Caso(Cliente):
             qual = ordem[1] if semente and semente == versoes - 1 and len(ordem) > 1 else ordem[0]
             _, foto, cabelo, antes = self.cortes[qual]
             pintada = Image.fromarray(self.cores.colorir(foto, cabelo, self.classes))
-            feita = self._gerar([pintada, self.guia], COLORIR.format(cor=cor, descricao=notas_exemplo), semente, "qualidade")
+            feita = self._gerar([pintada], COLORIR.format(cor=cor), semente, "qualidade")
             if not feita:
                 continue
             m = self._avaliar(*feita)
             mesmo_corte = (feita[1] & cabelo).sum() / (feita[1] | cabelo).sum()
             self.cores_criadas.append(feita[0])
             relatorio.append(f"cor {len(self.cores_criadas)} (corte {qual + 1}): {m}, corte mantido {mesmo_corte:.2f}")
-            if mesmo_corte > 0.75 and m["cor"] < antes["cor"]:
+            if mesmo_corte > 0.75 and m["cor"] < max(antes["cor"], 6):
                 opcoes.append((m["forma"] - m["cor"] / 60 - 0.4 * min(m["comprimento"], 1.5), feita[0]))
         opcoes.sort(key=lambda o: -o[0])
-        finais = [foto for _, foto in opcoes[:3]] or [self.cortes[ordem[0]][1]]
+        if not opcoes:  # sem acabamento aprovado, vale o corte com as cores medidas
+            _, foto, cabelo, _ = self.cortes[ordem[0]]
+            opcoes = [(0, self.cores.colorir(foto, cabelo, self.classes))]
+        finais = [foto for _, foto in opcoes[:3]]
+        relatorio += self.recusas
         return [self._devolver(foto) for foto in finais], relatorio
 
 
