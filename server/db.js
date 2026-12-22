@@ -26,6 +26,7 @@ const DEFAULTS = {
     instagram: 'robertafterapiacapilar_spa',
   },
   hours: { 0: [], 1: week, 2: week, 3: week, 4: week, 5: week, 6: [] },
+  attendant: { enabled: true, name: 'Assistente virtual', faq: [] },
   mirror: { enabled: false, daily: 40, key: '' },
   // Despesas e pró-labore começam zerados: sem eles, não há preço sugerido. Os comprimentos são um ponto de partida.
   pricing: {
@@ -90,6 +91,9 @@ export function openDb(path) {
       amount_cents INTEGER NOT NULL, fee_cents INTEGER NOT NULL DEFAULT 0, label TEXT NOT NULL DEFAULT '');
     CREATE INDEX IF NOT EXISTS pay_at ON payments(at);
     CREATE INDEX IF NOT EXISTS pay_appt ON payments(appointment_id);
+    -- Perguntas que o atendente virtual não soube responder, sem nome nem contato.
+    CREATE TABLE IF NOT EXISTS questions (
+      id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, text TEXT NOT NULL, times INTEGER NOT NULL DEFAULT 1, at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY);
   `);
 

@@ -3,11 +3,12 @@ import { parseWhen, understood, matches } from './parse.js';
 import { symbol } from './brand.js';
 import { syncReminders } from './reminders.js';
 import { quote } from './pricing.js';
+import { chatView } from './conversa.js';
 import { mirrorView, leaveMirror } from './mirror.js';
 
 const root = $('#root');
 const S = { info: null, step: 'service', picked: [], size: '', moving: null, days: [], date: null, wish: '', start: null, booking: null };
-const PROGRESS = { service: 0.12, when: 0.45, who: 0.75, done: 1, mine: 1, wait: 0.45, mirror: 0.3 };
+const PROGRESS = { service: 0.12, when: 0.45, who: 0.75, done: 1, mine: 1, wait: 0.45, mirror: 0.3, chat: 0.3 };
 
 const mine = () => store.get('bookings') || [];
 /** Busca os horários deste aparelho; `complete` é falso se algum não pôde ser lido. */
@@ -62,6 +63,8 @@ const VIEWS = {
     render($('#view'), html`
       <h1>Qual cuidado você procura?</h1>
       ${S.look && html`<p class="summary">Agora escolha o serviço para chegar nesse visual.</p>`}
+      ${S.info.attendant && html`<form id="talk" class="quick"><label><span class="sr">Escreva o que você precisa</span>
+        <input name="text" maxlength="300" autocomplete="off" enterkeyhint="send" placeholder="Escreva: corte na sexta à tarde"></label><button class="primary">Conversar</button></form>`}
       ${S.info.mirror && html`<button class="mirror-card" data-go="mirror"><span class="choice-name">Veja o cabelo dos sonhos em você</span>
         <span>Mostre um exemplo, envie sua foto e veja o resultado.</span></button>`}
       ${[...Map.groupBy ? Map.groupBy(S.info.services, (s) => s.category) : S.info.services.reduce((m, s) => m.set(s.category, [...(m.get(s.category) ?? []), s]), new Map())].map(([category, list]) => html`
@@ -74,6 +77,7 @@ const VIEWS = {
       ${!S.info.services.length && html`<p class="empty">A agenda online está fechada no momento.</p>`}
       <div id="cart"></div>`);
     cart();
+    $('#talk')?.addEventListener('submit', (e) => { e.preventDefault(); S.say = e.target.elements.text.value.trim(); go('chat'); });
   },
 
   when() {
@@ -138,6 +142,17 @@ const VIEWS = {
         refreshReminders();
       });
     });
+  },
+
+  chat() {
+    const start = S.say; S.say = '';
+    chatView($('#view'), { back: back('service', 'Procedimentos'), name: S.info.attendant, tokens: mine, start,
+      onBooked: (token) => { remember(token); refreshReminders(true); },
+      onGo: (to, { booked, services, size }) => busy(null, async () => {
+        if (to === 'done') { S.booking = await api(`/appointments/${booked}`); go('done'); }
+        else if (to === 'mirror') go('mirror');
+        else if (to === 'wait') { Object.assign(S, { picked: services, size, moving: null }); await loadDays(); go('wait'); }
+      }) });
   },
 
   mirror() {

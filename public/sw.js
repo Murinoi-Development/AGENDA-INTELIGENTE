@@ -1,6 +1,6 @@
 // Abre instantâneo e resiste a queda de rede. Dados da agenda nunca são guardados aqui.
-const CACHE = 'agenda-v8';
-const SHELL = ['/', '/admin', '/style.css', '/app.js', '/admin.js', '/ui.js', '/parse.js', '/brand.js', '/reminders.js', '/mirror.js', '/pricing.js', '/painel.js', '/atender.js', '/servicos.js', '/config.js',
+const CACHE = 'agenda-v9';
+const SHELL = ['/', '/admin', '/style.css', '/app.js', '/admin.js', '/ui.js', '/parse.js', '/brand.js', '/reminders.js', '/mirror.js', '/pricing.js', '/painel.js', '/atender.js', '/conversa.js', '/servicos.js', '/config.js',
   '/fonts/marcellus-latin-400-normal.woff2', '/fonts/figtree-latin-wght-normal.woff2', '/icons/icon-192.png'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys()

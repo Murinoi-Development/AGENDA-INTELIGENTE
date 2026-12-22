@@ -1,5 +1,5 @@
 import { $, $$, html, raw, render, api, store, fmt, toast, busy, maskPhone, whatsapp, siteUrl, inApp, registerWorker, firstName, same } from './ui.js';
-import { parseWhen, resolveDate, plusDays, dow, norm } from './parse.js';
+import { parseWhen, resolveDate, plusDays, dow, norm, findServices, onlyName } from './parse.js';
 import { symbol } from './brand.js';
 import { S, STATUS, hooks, admin, dialog } from './painel.js';
 import { apptDialog, openAppt, confirmMove, caixaView } from './atender.js';
@@ -95,11 +95,15 @@ const VIEWS = {
         row(c, `${c.service} em ${fmt.short(c.last_visit)}, retorno ideal ${fmt.short(c.due)}`,
           wa(c, `Olá, ${firstName(c.name)}! Aqui é da ${S.info.business.name}. Já está na época do seu retorno de ${c.service}. Quer escolher um horário? ${siteUrl('/')}`, 'Convidar')))}</ul>`
         : html`<p class="empty">Quem passar do prazo de retorno sem horário marcado aparece aqui.</p>`}</section>
+      ${r.questions.length > 0 && html`<section><h2>O atendente não soube responder</h2><p class="hint">Responda uma vez e ele passa a saber.</p><ul class="rows">${r.questions.map((x) => html`<li><div><b>${x.text}</b><span>${fmt.short(x.at)}${x.times > 1 && `, ${x.times} vezes`}</span></div>
+        <div class="row-actions"><button class="secondary" data-teach="${x.id}">Responder</button><button class="link" data-drop="${x.id}">Ignorar</button></div></li>`)}</ul></section>`}
       <section><h2>Lista de espera</h2>${r.waitlist.length ? html`<ul class="rows">${r.waitlist.map((w) =>
         row(w, `${w.service}${w.preference ? `, prefere ${w.preference}` : ''}`,
           html`${wa(w, `Olá, ${firstName(w.name)}! Aqui é da ${S.info.business.name}. Abriu uma vaga para ${w.service}. Ainda tem interesse?`, 'Chamar')}
           <button class="secondary" data-unwait="${w.id}">Remover</button>`))}</ul>`
         : html`<p class="empty">Ninguém esperando vaga.</p>`}</section>`);
+    $$('[data-teach]').forEach((b) => { b.onclick = () => { const x = r.questions.find((y) => y.id === +b.dataset.teach); faqDialog({ phrases: [x.text], question: x.id }); }; });
+    $$('[data-drop]').forEach((b) => { b.onclick = () => busy(b, async () => { await admin(`/questions/${b.dataset.drop}`, 'DELETE'); await refresh(); }); });
     S.pending = [...r.pending, ...r.unclosed];
   },
 
@@ -120,7 +124,7 @@ const VIEWS = {
 
   async ajustes() {
     render($('#view'), html`<h1>Ajustes</h1><p class="empty">Carregando…</p>`);
-    const [cfg, mirror] = await Promise.all([admin('/settings'), admin('/mirror')]);
+    const [cfg, mirror, bot] = await Promise.all([admin('/settings'), admin('/mirror'), admin('/attendant')]);
     if (S.tab !== 'ajustes') return;
     const names = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
     const num = (name, label, v, lo, hi) => html`<label>${label} <input type="number" required name="${name}" value="${v}" min="${lo}" max="${hi}"></label>`;
@@ -143,6 +147,13 @@ const VIEWS = {
         <form id="mirror"><label class="check"><input type="checkbox" name="enabled" ${mirror.enabled && 'checked'}><span>Mostrar o espelho no agendamento</span></label>
           ${num('daily', 'Limite de simulações por dia', mirror.daily, 1, 5000)}<button class="secondary">Salvar espelho</button></form>
         <button class="link" id="mirror-key">${mirror.hasKey ? 'Trocar a chave da GPU' : 'Criar chave da GPU'}</button></section>
+      <section><h2>Atendente virtual</h2>
+        <p>Conversa com as clientes no site e no app: marca, troca e cancela horários, informa preços e expediente. Para outras dúvidas, usa só as respostas que você escrever aqui.</p>
+        <form id="bot"><label class="check"><input type="checkbox" name="enabled" ${bot.enabled && 'checked'}><span>Mostrar no agendamento</span></label>
+          <label>Nome <input name="name" required maxlength="40" value="${bot.name}"></label><button class="secondary fit">Salvar atendente</button></form>
+        ${bot.faq.length > 0 && html`<ul class="rows">${bot.faq.map((f, i) => html`<li><button class="row-main" data-faq="${i}"><b>${f.phrases[0]}</b><span>${f.answer}</span></button></li>`)}</ul>`}
+        ${IDEAS.some((x) => !bot.faq.some((f) => f.phrases.some((y) => norm(y) === norm(x[0])))) && html`<p class="hint">Dúvidas comuns para você responder:</p><div class="chips">${IDEAS.map((x, i) => !bot.faq.some((f) => f.phrases.some((y) => norm(y) === norm(x[0]))) && html`<button type="button" class="secondary" data-idea="${i}">${x[0]}</button>`)}</div>`}
+        <button class="secondary" data-faq="-1">Nova resposta</button></section>
       <section><h2>Agenda no calendário do celular</h2>
         <p>Assine este endereço no Google Agenda ou no Calendário do iPhone para ver os atendimentos junto com seus compromissos. Quem tiver o link vê os nomes, então não compartilhe.</p>
         <div class="copy"><input readonly id="feed" aria-label="Endereço do calendário" value="${siteUrl(cfg.feed)}"><button class="secondary" id="copy">Copiar</button></div>
@@ -179,6 +190,13 @@ const VIEWS = {
       const f = e.target.elements;
       busy($('button', e.target), async () => { await admin('/mirror', 'PUT', { enabled: f.enabled.checked, daily: +f.daily.value }); toast('Espelho salvo.'); });
     });
+    $('#bot').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const f = e.target.elements;
+      busy($('button', e.target), async () => { await admin('/attendant', 'PUT', { ...bot, enabled: f.enabled.checked, name: f.name.value }); toast('Atendente salvo.'); });
+    });
+    $$('[data-faq]').forEach((b) => { b.onclick = () => faqDialog({ index: +b.dataset.faq }); });
+    $$('[data-idea]').forEach((b) => { b.onclick = () => faqDialog({ phrases: IDEAS[+b.dataset.idea] }); });
     $('#mirror-key').onclick = (e) => {
       if (mirror.hasKey && !confirm('A GPU atual vai desconectar até receber a nova chave. Continuar?')) return;
       busy(e.target, async () => {
@@ -264,18 +282,40 @@ wide.addEventListener('change', () => { if (S.agenda && S.tab === 'agenda') refr
 function quickAdd(input) {
   const w = parseWhen(input.value, S.today);
   let rest = w.rest;
-  // Reconhece os procedimentos pela palavra mais marcante de cada nome, e o comprimento do cabelo.
   const active = S.services.filter((s) => s.active);
-  const words = norm(rest).split(' '), used = new Set(), services = [];
-  const size = active.some((s) => s.sized) && [...S.sizes].sort((a, b) => b.name.length - a.name.length).find((z) => ` ${words.join(' ')} `.includes(` ${norm(z.name)} `));
-  if (size) norm(size.name).split(' ').forEach((x) => used.add(x));
-  for (const s of active) for (const word of norm(s.name).split(/\W+/)) {
-    const unique = active.filter((o) => norm(o.name).split(/\W+/).includes(word)).length === 1;
-    if (word.length > 3 && unique && words.includes(word)) { if (!services.includes(s.id)) services.push(s.id); used.add(word); }
-  }
-  for (const x of ['para', 'pra', 'com', 'de', 'e', 'as', 'no', 'na', 'marcar', 'agendar', 'cabelo']) used.add(x);
-  rest = rest.split(' ').filter((x) => !used.has(norm(x))).join(' ');
-  apptDialog({ name: rest, date: resolveDate(w, S.today) || S.date, time: w.time || '', services, size: size?.name }, () => { input.value = ''; });
+  const { services, size, rest: left } = findServices(rest, active, active.some((s) => s.sized) ? S.sizes : []);
+  rest = onlyName(left);
+  apptDialog({ name: rest, date: resolveDate(w, S.today) || S.date, time: w.time || '', services, size }, () => { input.value = ''; });
+}
+
+// A primeira frase vira o título; as demais são outros jeitos de perguntar a mesma coisa.
+const IDEAS = [
+  ['Quais as formas de pagamento?', 'Aceita cartão?', 'Aceita pix?', 'Pode parcelar?', 'Posso pagar em dinheiro?'],
+  ['Tem estacionamento?', 'Onde posso estacionar?', 'Tem vaga para carro?'],
+  ['E se eu me atrasar?', 'Vou chegar atrasada', 'Qual a tolerância de atraso?'],
+  ['Preciso ir com o cabelo lavado?', 'Posso ir com cabelo sujo?', 'Como devo me preparar?'],
+  ['Quais produtos vocês usam?', 'Qual a marca dos produtos?'],
+  ['Posso levar criança ou acompanhante?', 'Posso levar meu filho?'],
+];
+async function faqDialog({ index = -1, phrases = [], question }) {
+  const bot = await admin('/attendant'), old = bot.faq[index];
+  const d = dialog(html`<h2>${old ? 'Editar resposta' : 'Nova resposta'}</h2><form>
+    <label>Perguntas <small>uma por linha, do jeito que as clientes escrevem</small><textarea name="phrases" rows="4" required maxlength="1000">${(old?.phrases ?? phrases).join('\n')}</textarea></label>
+    <label>Resposta <textarea name="answer" rows="3" required maxlength="600">${old?.answer}</textarea></label><button class="primary">Salvar resposta</button></form>
+    ${old && html`<button class="link danger" id="erase">Excluir resposta</button>`}`);
+  const store = async (faq) => { await admin('/attendant', 'PUT', { ...bot, faq }); d.close(); await refresh(); };
+  $('form', d).addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target.elements, item = { phrases: f.phrases.value.split('\n').map((x) => x.trim()).filter(Boolean), answer: f.answer.value };
+    busy($('button', e.target), async () => {
+      const faq = [...bot.faq];
+      if (old) faq[index] = item; else faq.push(item);
+      await admin('/attendant', 'PUT', { ...bot, faq });
+      if (question) await admin(`/questions/${question}`, 'DELETE');
+      d.close(); toast('O atendente já sabe responder.'); await refresh();
+    });
+  });
+  $('#erase', d)?.addEventListener('click', (e) => { if (confirm('Excluir esta resposta?')) busy(e.target, () => store(bot.faq.filter((_, i) => i !== index))); });
 }
 
 function blockDialog() {

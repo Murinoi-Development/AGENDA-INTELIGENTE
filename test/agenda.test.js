@@ -10,6 +10,7 @@ import { openDb, ensureAdmin } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { daySlots } from '../server/schedule.js';
 import { parseWhen, matches, resolveDate } from '../public/parse.js';
+import { findServices } from '../public/parse.js';
 import { suggest, marginOf } from '../public/pricing.js';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -368,4 +369,101 @@ test('banco de versão anterior ganha as novidades sem perder horários', (t) =>
     assert.deepEqual(db.prepare('SELECT name, duration FROM appointment_items').all().map((x) => ({ ...x })), [{ name: 'Corte', duration: 45 }]);
     db.close();
   }
+});
+
+test('reconhece procedimentos do jeito que as pessoas escrevem', () => {
+  const list = ['Corte feminino', 'Corte masculino', 'Escova', 'Escova progressiva', 'Coloração', 'Avaliação capilar'].map((name, i) => ({ id: i + 1, name }));
+  const sizes = [{ name: 'Longo' }, { name: 'Muito longo' }];
+  const f = (t) => { const r = findServices(t, list, sizes); return [r.services, r.maybe, r.size]; };
+  assert.deepEqual(f('corte masculino'), [[2], [], '']);
+  assert.deepEqual(f('quero cortar'), [[], [1, 2], '']);
+  assert.deepEqual(f('escova progressiva, cabelo muito longo'), [[4], [], 'Muito longo']);
+  assert.deepEqual(f('pintar e escova'), [[5, 3], [], '']);
+  assert.deepEqual(f('uma avaliação'), [[6], [], '']);
+  assert.deepEqual(f('tem estacionamento?'), [[], [], '']);
+});
+
+async function chatting(t) {
+  const { call, login } = await start(t);
+  const admin = await login();
+  await admin('POST', '/services', { name: 'Corte feminino', duration: 45, price_cents: 9000 });
+  await admin('POST', '/services', { name: 'Coloração', duration: 90, price_cents: 16000, sized: true });
+  const talkers = () => {
+    let state = {}; const tokens = [];
+    return async (text, value = '') => {
+      const r = await call('POST', '/api/chat', { text: value ? '' : text, value, state, tokens });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      state = r.data.state; if (r.data.booked) tokens.push(r.data.booked);
+      return { ...r.data, all: r.data.messages.join('\n'), values: r.data.options.map((o) => o.value) };
+    };
+  };
+  return { admin, call, say: talkers(), another: talkers };
+}
+
+test('atendente: marca, tira dúvida no meio, troca e cancela conversando', async (t) => {
+  const { admin, say } = await chatting(t);
+  let r = await say('Oi, boa tarde! Queria pintar o cabelo sexta às 14h');
+  assert.match(r.all, /comprimento/);
+  r = await say('quanto custa?');
+  assert.match(r.all, /longo R\$\s224,00 \(2h\)/);
+  assert.match(r.all, /comprimento/); // respondeu e voltou de onde parou
+  r = await say('longo');
+  assert.match(r.all, /sexta, 08\/01, às 14:00 está livre/i);
+  r = await say('Ana Souza');
+  assert.match(r.all, /Certo, Ana.*WhatsApp/);
+  r = await say('é (35) 9999'); assert.match(r.all, /WhatsApp/);
+  r = await say('35 99999-0001');
+  assert.match(r.all, /Coloração, cabelo longo\nsexta, 08\/01, às 14:00\n2h, R\$\s224,00\nEm nome de Ana Souza/);
+  assert.equal((await admin('GET', '/agenda?from=2027-01-08&to=2027-01-08')).data.appointments.length, 0); // nada antes de confirmar
+  r = await say('sim, pode ser');
+  assert.ok(r.booked);
+  const [a] = (await admin('GET', '/agenda?from=2027-01-08&to=2027-01-08')).data.appointments;
+  assert.deepEqual([a.name, a.phone, a.start, a.end, a.price_cents], ['Ana Souza', '35999990001', '2027-01-08T14:00', '2027-01-08T16:00', 22400]);
+
+  r = await say('preciso remarcar para segunda de manhã');
+  assert.match(r.all, /segunda, 11\/01/);
+  r = await say('', r.values[0]);
+  assert.match(r.all, /Confirma\?/);
+  r = await say('confirmo');
+  assert.match(r.all, /Trocado! Seu novo horário é segunda, 11\/01/);
+  assert.match((await say('que horas é meu horário?')).all, /Coloração\nsegunda/);
+  r = await say('quero cancelar');
+  assert.match((await say('não')).all, /continua marcado/);
+  await say('quero cancelar'); r = await say('sim');
+  assert.match(r.all, /cancelado/);
+});
+
+test('atendente: horário ocupado, ambiguidade, expediente e perguntas ensinadas', async (t) => {
+  const { admin, call, say, another } = await chatting(t);
+  await admin('POST', '/appointments', { ...booking({ service_id: 1 }), start: '2027-01-05T14:00' });
+  let r = await say('corte amanhã 14h');
+  assert.match(r.all, /Às 14:00 não tenho/);
+  assert.ok(r.values.filter((v) => v.startsWith('slot:2027-01-05')).length > 1);
+  r = await another()('corte no sábado');
+  assert.match(r.all, /Não tenho horário livre sábado/);
+  assert.match((await another()('vocês abrem sábado?')).all, /Sábado, 09\/01: fechado/);
+  assert.match((await another()('qual o horário de funcionamento')).all, /segunda a sexta: das 09:00 às 12:00 e das 13:00 às 18:00\nsábado a domingo: fechado/);
+  assert.match((await another()('Oi')).all, /atendimento virtual/);
+  assert.match((await another()('minha cabeça está ardendo muito e inchou')).all, /192/);
+  assert.match((await another()('estou grávida, posso pintar?')).all, /não oriento por aqui/);
+
+  const ask = 'Tem estacionamento? meu número é 35 99999-0001';
+  assert.match((await another()(ask)).all, /Ainda não sei/);
+  await another()(ask);
+  const [q] = (await admin('GET', '/radar')).data.questions;
+  assert.equal(q.times, 2); assert.ok(!q.text.includes('9999'));
+  const bot = (await admin('GET', '/attendant')).data;
+  await admin('PUT', '/attendant', { ...bot, faq: [{ phrases: ['Tem estacionamento?', 'Onde posso estacionar?'], answer: 'Sim, na rua ao lado.' }] });
+  await admin('DELETE', `/questions/${q.id}`);
+  assert.equal((await another()('vocês têm estacionamento')).all, 'Sim, na rua ao lado.');
+  assert.match((await another()('quanto custa o corte?')).all, /Corte feminino: R\$\s90,00, 45 min/);
+
+  // Estado adulterado não fura a agenda nem revela horário de outra pessoa.
+  const bad = { mode: 'book', step: 'confirm', services: [4], start: '2027-01-05T14:00', name: 'X', phone: '35999990009' };
+  assert.match((await call('POST', '/api/chat', { value: 'yes', state: bad })).data.messages[0], /acabou de ser ocupado/);
+  const other = (await admin('GET', '/agenda?from=2027-01-05&to=2027-01-05')).data.appointments[0];
+  assert.match((await call('POST', '/api/chat', { value: 'yes', state: { mode: 'cancel', step: 'confirm', target: 'x' } })).data.messages[0], /não encontrado/i);
+  assert.equal(other.status, 'confirmed');
+  await admin('PUT', '/attendant', { ...bot, enabled: false });
+  assert.equal((await call('POST', '/api/chat', { text: 'oi' })).status, 404);
 });

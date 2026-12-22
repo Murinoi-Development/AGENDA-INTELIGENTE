@@ -139,3 +139,11 @@ dl { margin: 0; border-top: 1px solid var(--line); padding-top: .6rem; } dl div 
 .choice[aria-pressed=true] { border-color: var(--moss); box-shadow: inset 0 0 0 1.5px var(--moss); background: #f4f6f0; } .group { margin: 1.4rem 0 .6rem; }
 .lengths { margin-top: 1.4rem; } .bar { position: sticky; bottom: calc(.75rem + env(safe-area-inset-bottom)); }
 #cart { display: contents; } .bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: 1.25rem; padding: .7rem .7rem .7rem 1.1rem; border-radius: 14px; background: var(--ink); color: #fff; } .bar p { display: grid; line-height: 1.3; } .bar .primary { background: #fff; color: var(--ink); } .bar .primary:hover { background: var(--mist); }
+
+/* Atendente virtual */
+#talk { margin-bottom: 1rem; }
+.log { display: grid; gap: .5rem; margin-bottom: 1rem; } .msg { justify-self: start; max-width: 85%; padding: .7rem 1rem; border-radius: 4px 16px 16px; background: var(--paper); white-space: pre-line; overflow-wrap: anywhere; } .msg.mine { justify-self: end; border-radius: 16px 4px 16px 16px; background: var(--moss); color: #fff; }
+.typing { display: flex; gap: 5px; min-height: 48px; align-items: center; } .typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--sage); animation: breathe .7s ease-in-out infinite alternate; } .typing i:nth-child(2) { animation-delay: .2s; } .typing i:nth-child(3) { animation-delay: .4s; }
+#options { margin-bottom: 1rem; } #options .secondary { min-height: 44px; padding: .4rem 1rem; } #options:empty { display: none; }
+#say { grid-template-columns: 1fr auto; gap: .5rem; position: sticky; bottom: env(safe-area-inset-bottom); padding: .6rem 0; background: var(--mist); }
+@media (prefers-reduced-motion: reduce) { .typing i { animation: none; } }

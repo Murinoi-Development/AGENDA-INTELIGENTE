@@ -5,6 +5,8 @@ import { newToken, sha, hashPassword, checkPassword } from './db.js';
 import { daySlots } from './schedule.js';
 import { ring } from './push.js';
 import { createMirror } from './mirror.js';
+import { talk } from './atendente.js';
+import { norm } from '../public/parse.js';
 import { METHODS, quote } from '../public/pricing.js';
 import * as T from './time.js';
 
@@ -196,11 +198,13 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   const adminRoute = (m, p, h) => route(m, `/api/admin${p}`, h, true);
 
   route('GET', '/api/health', () => ({ ok: true }));
-  route('GET', '/api/info', () => ({
-    business: setting('business'), today: today(), mirror: mirrorReady(), horizonDays: setting('rules').horizonDays,
+  const publicInfo = () => ({
+    business: setting('business'), today: today(), mirror: mirrorReady(), horizonDays: setting('rules').horizonDays, attendant: attendantName(),
     sizes: setting('pricing').sizes,
     services: all('SELECT id, name, description, category, duration, price_cents, sized FROM services WHERE active = 1 ORDER BY id'),
-  }));
+  });
+  const attendantName = () => { const a = setting('attendant'); return a.enabled ? a.name : null; };
+  route('GET', '/api/info', publicInfo);
   route('GET', '/api/availability', ({ query, ip }) => {
     limit(ip, 'availability', 240, 6e5);
     const from = query.get('from') || today();
@@ -212,7 +216,8 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     }
     return { days: availability(plan(fromQuery(query), { online: true }).duration, from, days) };
   });
-  route('POST', '/api/appointments', ({ body, ip }) => {
+  // As três ações abaixo servem ao site, aos apps e ao atendente virtual.
+  function bookOnline(body, ip) {
     limit(ip, 'book', 12, 36e5);
     const name = text(body.name, 80, 'nome');
     const phone = phoneBR(body.phone);
@@ -233,31 +238,34 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     const a = byToken(token);
     notify('Novo agendamento', `${a.name}, ${a.service}, ${when(a.start)}`);
     return a;
-  });
+  }
+  route('POST', '/api/appointments', ({ body, ip }) => bookOnline(body, ip));
   route('GET', '/api/appointments/:token', ({ params }) => byToken(params.token));
-  route('POST', '/api/appointments/:token/cancel', ({ params }) => {
-    const a = byToken(params.token);
+  function cancelOnline(token) {
+    const a = byToken(token);
     if (!['scheduled', 'confirmed'].includes(a.status) || a.start <= localNow())
       fail(409, 'Este agendamento não pode mais ser cancelado por aqui.');
-    run(`UPDATE appointments SET status = 'cancelled' WHERE token = ?`, params.token);
+    run(`UPDATE appointments SET status = 'cancelled' WHERE token = ?`, token);
     notify('Horário cancelado', `${a.name}, ${a.service}, ${when(a.start)}. A vaga abriu.`);
-    return byToken(params.token);
-  });
-  route('POST', '/api/appointments/:token/move', ({ params, body, ip }) => {
+    return byToken(token);
+  }
+  route('POST', '/api/appointments/:token/cancel', ({ params }) => cancelOnline(params.token));
+  function moveOnline(token, body, ip) {
     limit(ip, 'book', 12, 36e5);
     if (!T.isLocal(body.start)) fail(400, 'Horário inválido.');
     const old = tx(() => {
-      const a = movable(params.token);
+      const a = movable(token);
       const [date, time] = body.start.split('T');
       if (!availability(minutes(a), date, 1, { ignoreId: a.id })[0].slots.some((s) => s.time === time))
         fail(409, 'Esse horário acabou de ser ocupado. Escolha outro.');
       run(`UPDATE appointments SET start = ?, end = ?, status = 'scheduled' WHERE id = ?`, body.start, T.addMinutes(body.start, minutes(a)), a.id);
       return a.start;
     });
-    const a = byToken(params.token);
+    const a = byToken(token);
     notify('Horário remarcado', `${a.name}, ${a.service}: de ${when(old)} para ${when(a.start)}.`);
     return a;
-  });
+  }
+  route('POST', '/api/appointments/:token/move', ({ params, body, ip }) => moveOnline(params.token, body, ip));
   route('GET', '/api/appointments/:token/evento.ics', ({ params }) => {
     const a = byToken(params.token);
     if (a.status === 'cancelled') fail(410, 'Agendamento cancelado.');
@@ -272,6 +280,44 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     notify('Lista de espera', `${text(body.name, 80)} quer uma vaga.`);
     return { ok: true };
   });
+
+  // ---------- atendente virtual ----------
+  function missed(message) {
+    // Sem dados pessoais: números longos e e-mails são apagados antes de guardar.
+    const clean = message.replace(/\S+@\S+/g, '[e-mail]').replace(/\d[\d\s().-]{5,}\d/g, '[número]').slice(0, 200);
+    const key = norm(clean).replace(/[^a-z0-9]+/g, ' ').trim();
+    if (key.length < 3) return;
+    run('DELETE FROM questions WHERE at < ?', T.addDays(today(), -90));
+    if (get('SELECT COUNT(*) AS n FROM questions').n >= 200 && !get('SELECT 1 FROM questions WHERE key = ?', key)) return;
+    run('INSERT INTO questions (key, text, at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET times = times + 1, at = excluded.at', key, clean, localNow());
+  }
+  route('POST', '/api/chat', ({ body, ip }) => {
+    const { enabled, name, faq } = setting('attendant');
+    if (!enabled) fail(404, 'O atendimento virtual está desligado.');
+    limit(ip, 'chat', 150, 6e5);
+    const tokens = Array.isArray(body.tokens) ? body.tokens.filter((t) => typeof t === 'string' && t.length < 64).slice(0, 20) : [];
+    return talk({ text: text(body.text, 300), value: text(body.value, 120), state: body.state, tokens, me: body.me && typeof body.me === 'object' ? body.me : null }, {
+      name, faq, missed, today: today(), now: localNow(), info: () => ({ ...publicInfo(), hours: setting('hours') }), booking: byToken,
+      days: (p) => {
+        const days = Math.min(60, setting('rules').horizonDays + 1);
+        if (!p.booking) return availability(plan(p, { online: true }).duration, today(), days);
+        const a = movable(p.booking);
+        return availability(minutes(a), today(), days, { ignoreId: a.id });
+      },
+      book: (p) => bookOnline(p, ip), move: (token, start) => moveOnline(token, { start }, ip), cancel: cancelOnline,
+    });
+  });
+  adminRoute('GET', '/attendant', () => setting('attendant'));
+  adminRoute('PUT', '/attendant', ({ body }) => {
+    if (!Array.isArray(body.faq) || body.faq.length > 60) fail(400, 'Confira as respostas.');
+    save('attendant', { enabled: body.enabled === true, name: text(body.name, 40, 'nome do atendente'), faq: body.faq.map((f) => {
+      const phrases = (Array.isArray(f?.phrases) ? f.phrases : []).slice(0, 12).map((p) => text(p, 150)).filter(Boolean);
+      if (!phrases.length) fail(400, 'Escreva ao menos uma pergunta.');
+      return { phrases, answer: text(f.answer, 600, 'resposta') };
+    }) });
+    return setting('attendant');
+  });
+  adminRoute('DELETE', '/questions/:id', ({ params }) => { run('DELETE FROM questions WHERE id = ?', params.id); return { ok: true }; });
 
   // ---------- espelho de IA ----------
   const mirror = createMirror(() => now().getTime(), modal && (async () => {
@@ -524,6 +570,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     pending: appts(`WHERE a.status = 'scheduled' AND a.start >= ? ORDER BY a.start`, localNow()),
     // Passou do horário e ninguém disse se aconteceu.
     unclosed: appts(`WHERE a.status IN ('scheduled','confirmed') AND a.end < ? ORDER BY a.start DESC LIMIT 30`, localNow()),
+    questions: all('SELECT id, text, times, at FROM questions ORDER BY times DESC, id DESC LIMIT 30'),
     waitlist: all('SELECT w.*, s.name AS service FROM waitlist w JOIN services s ON s.id = w.service_id ORDER BY w.id'),
   }));
   adminRoute('DELETE', '/waitlist/:id', ({ params }) => { run('DELETE FROM waitlist WHERE id = ?', params.id); return { ok: true }; });

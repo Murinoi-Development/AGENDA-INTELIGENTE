@@ -18,6 +18,7 @@ Na primeira execução, o terminal mostra o e-mail e a senha do painel. Para def
 ## O que ela faz
 
 - **Entende português:** a cliente escreve "sexta à tarde" e vê só o que serve. No painel, "Ana sexta 14h corte e escova longo" já preenche o atendimento.
+- **Atendente virtual:** conversa no site e no app, marca, troca e cancela horários e informa preços e expediente. Funciona no próprio servidor, sem custo por mensagem. O que não souber aparece no **Radar**; você responde uma vez e ele aprende.
 - **Combina procedimentos** no mesmo horário. Tempo e preço somam sozinhos e podem variar com o comprimento do cabelo.
 - **Sugere horários** que encostam em outros atendimentos e impede horário duplo, mesmo com dois pedidos ao mesmo tempo.
 - **Remarca fácil:** no painel, arraste o atendimento (no celular, segure e arraste). A cliente também troca o próprio horário pelo site ou app.

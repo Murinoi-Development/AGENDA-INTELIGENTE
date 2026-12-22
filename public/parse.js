@@ -72,3 +72,40 @@ export function resolveDate(w, today) {
   const base = w.from || plusDays(today, 1);
   return plusDays(base, (w.weekday - dow(base) + 7) % 7);
 }
+
+// Jeitos comuns de pedir, ligados à palavra que costuma estar no nome do procedimento.
+const SAME = { cortar: 'corte', aparar: 'corte', pintar: 'coloracao', tintura: 'coloracao', tinta: 'coloracao', colorir: 'coloracao', escovar: 'escova', mechas: 'luzes', alisar: 'alisamento', hidratar: 'hidratacao' };
+const FILLER = new Set('para pra com de do da e as os no na um uma o a eu quero queria gostaria marcar agendar fazer cabelo por favor'.split(' '));
+
+/**
+ * Encontra procedimentos e comprimento do cabelo no texto.
+ * services: ids certos. maybe: ids possíveis quando a palavra serve para mais de um. rest: o que sobrou.
+ */
+export function findServices(text, services, sizes = []) {
+  const typed = norm(text).split(/[^a-z0-9]+/).filter(Boolean);
+  const same = (a, b) => a === b || SAME[a] === b || (a.length >= 6 && b.length >= 6 && a.slice(0, 6) === b.slice(0, 6)) || a === `${b}s` || b === `${a}s`;
+  const used = new Set();
+  const list = services.map((s) => {
+    const name = norm(s.name).split(/[^a-z0-9]+/).filter((w) => w.length > 3);
+    const hits = name.filter((n) => typed.some((t) => same(t, n)));
+    return { id: s.id, name, hits, full: name.length > 0 && hits.length === name.length };
+  }).filter((x) => x.hits.length);
+  // "Escova progressiva" vence "Escova" quando as duas palavras aparecem.
+  const full = list.filter((x) => x.full && !list.some((o) => o !== x && o.full && o.name.length > x.name.length && x.name.every((n) => o.name.includes(n))));
+  const covered = new Set(full.flatMap((x) => x.name));
+  const partial = list.filter((x) => !x.full && x.hits.some((h) => !covered.has(h)));
+  const sure = partial.filter((x) => x.hits.some((h) => !covered.has(h) && partial.every((o) => o === x || !o.hits.includes(h))));
+  const known = new Set([...covered, ...sure.flatMap((x) => x.hits)]);
+  const maybe = partial.filter((x) => !sure.includes(x) && x.hits.some((h) => !known.has(h)));
+  // Na ordem em que a pessoa escreveu.
+  const place = (x) => Math.min(...x.hits.map((h) => typed.findIndex((t) => same(t, h))));
+  const chosen = [...full, ...sure].sort((a, b) => place(a) - place(b));
+  for (const x of [...chosen, ...maybe]) for (const h of x.hits) for (const t of typed) if (same(t, h)) used.add(t);
+  const plain = ` ${typed.join(' ')} `;
+  const size = [...sizes].sort((a, b) => b.name.length - a.name.length).find((z) => plain.includes(` ${norm(z.name)} `))?.name ?? '';
+  if (size) norm(size).split(' ').forEach((x) => used.add(x));
+  const rest = text.normalize('NFC').split(/\s+/).filter((x) => !used.has(norm(x).replace(/[^a-z0-9]/g, ''))).join(' ');
+  return { services: chosen.map((x) => x.id), maybe: maybe.map((x) => x.id), size, rest };
+}
+/** Tira palavras de ligação, para sobrar só o nome da cliente. */
+export const onlyName = (text) => text.split(/\s+/).filter((x) => x && !FILLER.has(norm(x))).join(' ');
