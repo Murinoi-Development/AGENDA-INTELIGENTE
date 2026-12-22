@@ -1,0 +1,12 @@
+# Usado quando o VPS já tem um Traefik em Docker. O instalador ativa este arquivo pelo .env (COMPOSE_FILE).
+services:
+  app:
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.agenda-inteligente.rule: ${ROTA:?rode deploy/instalar.sh}
+      # Vence a regra geral do domínio, que continua valendo para o resto do site.
+      traefik.http.routers.agenda-inteligente.priority: "1000"
+      traefik.http.routers.agenda-inteligente.entrypoints: ${TRAEFIK_ENTRADA:-websecure}
+      traefik.http.routers.agenda-inteligente.tls: "true"
+      traefik.http.routers.agenda-inteligente.tls.certresolver: ${TRAEFIK_CERT:-letsencrypt}
+      traefik.http.services.agenda-inteligente.loadbalancer.server.port: "3000"

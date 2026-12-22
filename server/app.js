@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { BlockList, isIP } from 'node:net';
 import { basename, extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newToken, sha, hashPassword, checkPassword } from './db.js';
@@ -18,6 +19,14 @@ const MIME = {
 };
 // Origens usadas pelos apps Capacitor (Android e iOS).
 const APP_ORIGINS = new Set(['https://localhost', 'capacitor://localhost']);
+// Faixas publicadas em cloudflare.com/ips. Só elas podem dizer qual é o endereço real da visitante.
+const CLOUDFLARE = new BlockList();
+for (const range of ['173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18', '190.93.240.0/20',
+  '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+  '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32']) {
+  const [net, bits] = range.split('/');
+  CLOUDFLARE.addSubnet(net, +bits, net.includes(':') ? 'ipv6' : 'ipv4');
+}
 const SESSION_MS = 30 * 864e5;
 const DUMMY_HASH = hashPassword('senha-inexistente');
 
@@ -678,7 +687,9 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     try {
       const secure = trustProxy ? req.headers['x-forwarded-proto'] === 'https' : !!req.socket.encrypted;
       // Com proxy confiável, o último endereço é o que ele próprio acrescentou.
-      const ip = (trustProxy && req.headers['x-forwarded-for']?.split(',').at(-1).trim()) || req.socket.remoteAddress;
+      let ip = (trustProxy && req.headers['x-forwarded-for']?.split(',').at(-1).trim()) || req.socket.remoteAddress;
+      const visitor = req.headers['cf-connecting-ip'];
+      if (trustProxy && isIP(visitor) && isIP(ip) && CLOUDFLARE.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4')) ip = visitor;
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader('X-Frame-Options', 'DENY');

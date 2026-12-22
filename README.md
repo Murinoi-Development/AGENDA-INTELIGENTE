@@ -49,7 +49,7 @@ cd agenda && sudo bash deploy/instalar.sh
 
 O instalador pergunta o domínio e o e-mail, liga o HTTPS e mostra a senha do primeiro acesso. Se já houver outro site, ele não é alterado: com Nginx, o instalador oferece criar só o endereço da agenda e desfaz se algo falhar; com outro servidor web, mostra o que encontrou.
 
-Para publicar dentro de um site que já existe, como `seusite.com/agenda`, use `sudo DOMAIN=seusite.com BASE_PATH=/agenda bash deploy/instalar.sh` e encaminhe o caminho com o trecho de `deploy/nginx-caminho.conf`.
+Para publicar dentro de um site que já existe, como `seusite.com/agenda`, use `sudo DOMAIN=seusite.com BASE_PATH=/agenda bash deploy/instalar.sh`. Se o VPS usa Traefik em Docker, o instalador faz a ligação sozinho, sem alterar os outros sites; com Nginx, encaminhe o caminho com o trecho de `deploy/nginx-caminho.conf`.
 
 | Tarefa | Comando, dentro da pasta `agenda` |
 | --- | --- |

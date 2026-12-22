@@ -478,3 +478,15 @@ test('funciona dentro de um caminho de outro site', async (t) => {
   const login = await call('POST', '/agenda/api/login', { email: 'a@b.co', password: PASS });
   assert.match(login.headers.get('set-cookie'), /Path=\/agenda\/; HttpOnly/);
 });
+
+test('limite por visitante atrás da Cloudflare, sem aceitar endereço forjado', async (t) => {
+  const { call } = await start(t, { trustProxy: true });
+  const tries = async (edge, visitor) => {
+    let last;
+    for (let i = 0; i < 11; i++) last = await call('POST', '/api/login', { email: 'a@b.co', password: 'x' }, { 'x-forwarded-for': `9.9.9.9, ${edge}`, 'cf-connecting-ip': visitor(i) });
+    return last.status;
+  };
+  assert.equal(await tries('172.68.1.1', (i) => `200.1.1.${i}`), 401); // visitantes diferentes pela mesma Cloudflare
+  assert.equal(await tries('172.68.1.1', () => '200.2.2.2'), 429);
+  assert.equal(await tries('45.1.1.1', (i) => `200.3.3.${i}`), 429); // quem não é a Cloudflare não escolhe o endereço
+});
