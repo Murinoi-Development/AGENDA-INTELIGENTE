@@ -3,5 +3,17 @@
   "appName": "Agenda Inteligente",
   "webDir": "www",
   "backgroundColor": "#eef0ea",
-  "android": { "allowMixedContent": false }
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "style": "LIGHT",
+      "initialViewportFitValueHint": "cover"
+    },
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_agenda",
+      "iconColor": "#46513A"
+    }
+  }
 }

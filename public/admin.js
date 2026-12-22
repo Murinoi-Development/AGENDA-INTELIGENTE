@@ -1,6 +1,7 @@
 import { $, $$, html, raw, render, api, store, fmt, toast, busy, maskPhone, whatsapp, siteUrl, inApp, registerWorker, firstName, same } from './ui.js';
 import { parseWhen, resolveDate, plusDays, dow, norm, findServices, onlyName } from './parse.js';
 import { symbol } from './brand.js';
+import { onBack } from './voltar.js';
 import { S, STATUS, hooks, admin, dialog } from './painel.js';
 import { apptDialog, openAppt, confirmMove, caixaView } from './atender.js';
 import { servicosView } from './servicos.js';
@@ -415,4 +416,9 @@ root.addEventListener('click', (e) => {
 
 Object.assign(hooks, { login, refresh, tab });
 registerWorker();
+onBack(() => {
+  if ($('.login')) { location.href = './index.html'; return true; }
+  if (S.tab === 'agenda') return false;
+  tab('agenda'); return true;
+});
 boot().catch((e) => { if (e.status !== 401) { login(); toast(e.message, true); } });

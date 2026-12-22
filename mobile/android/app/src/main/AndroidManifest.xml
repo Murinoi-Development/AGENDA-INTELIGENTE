@@ -29,6 +29,13 @@
         </provider>
     </application>
 
+    <!-- Sem isto, do Android 11 em diante o app não encontra a câmera para a foto do espelho. -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />

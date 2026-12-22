@@ -1,0 +1,8 @@
+<!-- Ícone dos lembretes na barra de status: gota e folhas da marca, em uma cor só. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="290" android:viewportHeight="290">
+    <group android:translateY="11">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M192 2C150 48 143 100 143 146C143 168 160 178 160 199A21 21 0 0 1 118 199C118 178 132 168 133 146C135 92 150 42 192 2ZM139 177C136 186 129 191 129 200A10 10 0 0 0 149 200C149 191 142 186 139 177Z"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M10 114C54 130 79 168 78 226C75 192 55 156 26 130C46 160 62 192 68 222C30 202 8 164 10 114ZM268 116C230 128 206 160 206 214C212 180 230 152 252 134C236 160 224 186 218 208C250 192 268 160 268 116Z"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M44 216C70 268 184 282 226 232C184 264 96 258 44 216Z"/>
+    </group>
+</vector>

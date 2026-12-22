@@ -81,6 +81,8 @@ API_URL=https://agenda.seudominio.com.br npm run android
 
 Isso abre o projeto **Agenda Inteligente** no Android Studio. Em um Mac, troque `android` por `ios` para abrir no Xcode. Depois é só apertar Run. No Xcode, para usar um iPhone de verdade, escolha antes sua conta em **Signing & Capabilities**.
 
+Para testar no emulador sem publicar, deixe `npm start` rodando na pasta do projeto e, em outro terminal, rode `npm run android:teste` em `mobile`. Essa versão só serve para teste.
+
 Para abrir direto pelos programas, rode antes `npm ci` e `API_URL=... npm run sync`:
 
 - Android Studio: pasta `mobile/android`

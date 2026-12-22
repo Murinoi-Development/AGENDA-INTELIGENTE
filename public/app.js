@@ -4,6 +4,7 @@ import { symbol } from './brand.js';
 import { syncReminders } from './reminders.js';
 import { quote } from './pricing.js';
 import { chatView } from './conversa.js';
+import { onBack } from './voltar.js';
 import { mirrorView, leaveMirror } from './mirror.js';
 
 const root = $('#root');
@@ -294,4 +295,5 @@ async function init() {
   requestAnimationFrame(() => go('service', false));
 }
 registerWorker();
+onBack(() => { const b = $('.back'); b?.click(); return !!b; });
 init();
