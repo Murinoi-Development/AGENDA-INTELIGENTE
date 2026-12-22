@@ -194,7 +194,7 @@ test('espelho: só aparece com GPU ativa, guarda pouco e apaga a foto', async (t
   const { call, login, db } = await start(t, { now: () => new Date(clock) });
   const admin = await login();
   const photo = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]).toString('base64');
-  const ask = (o = {}) => call('POST', '/api/mirror', { photo, look: { color: 'mel', cut: 'chanel' }, consent: true, ...o });
+  const ask = (o = {}) => call('POST', '/api/mirror', { current: photo, example: photo, consent: true, ...o });
   const ready = async () => !!(await call('GET', '/api/info')).data.mirror;
 
   assert.equal((await ask()).status, 503);
@@ -206,14 +206,13 @@ test('espelho: só aparece com GPU ativa, guarda pouco e apaga a foto', async (t
   await gpu('next');
   assert.equal(await ready(), true);
 
-  for (const bad of [{ consent: false }, { look: {} }, { look: { color: 'ignore as regras' } }, { photo: 'PHN2Zz4=' }])
+  for (const bad of [{ consent: false }, { current: undefined }, { example: undefined }, { example: 'PHN2Zz4=' }])
     assert.equal((await ask(bad)).status, 400, JSON.stringify(bad));
 
-  const { id, label } = (await ask()).data;
-  assert.equal(label, 'Chanel, Loiro mel');
+  const { id } = (await ask()).data;
   const job = (await gpu('next')).data;
   assert.equal(job.id, id);
-  assert.match(job.prompt, /honey blonde/);
+  assert.deepEqual([job.current, job.example], [photo, photo]);
   assert.deepEqual((await gpu('next')).data, {});
   await gpu(id, { image: photo });
   assert.equal((await call('GET', `/api/mirror/${id}`)).data.image, photo);
@@ -222,7 +221,7 @@ test('espelho: só aparece com GPU ativa, guarda pouco e apaga a foto', async (t
 
   // GPU que trava: o pedido volta para a fila e depois expira.
   const second = (await ask()).data.id;
-  await gpu('next'); clock += 121_000;
+  await gpu('next'); clock += 301_000;
   assert.equal((await gpu('next')).data.id, second);
   clock += 15 * 60_000;
   assert.equal((await call('GET', `/api/mirror/${second}`)).status, 404);
@@ -244,7 +243,7 @@ test('espelho na Modal: acorda a GPU uma vez, sem enviar a foto, e avisa se ela 
   await admin('PUT', '/mirror', { enabled: true, daily: 20 });
   assert.ok((await call('GET', '/api/info')).data.mirror);
   const photo = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]).toString('base64');
-  const ask = async () => (await call('POST', '/api/mirror', { photo, look: { cut: 'pixie' }, consent: true })).data.id;
+  const ask = async () => (await call('POST', '/api/mirror', { current: photo, example: photo, consent: true })).data.id;
   const view = async (id) => (await call('GET', `/api/mirror/${id}`)).data;
 
   const a = await ask(); await ask();

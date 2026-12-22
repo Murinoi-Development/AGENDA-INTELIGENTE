@@ -54,9 +54,9 @@ const VIEWS = {
   service() {
     render($('#view'), html`
       <h1>Qual cuidado você procura?</h1>
-      ${S.look && html`<p class="summary">Visual escolhido: <strong>${S.look}</strong></p>`}
-      ${S.info.mirror && html`<button class="mirror-card" data-go="mirror"><span class="choice-name">Veja no espelho antes</span>
-        <span>Tire uma foto e experimente cortes e cores.</span></button>`}
+      ${S.look && html`<p class="summary">Agora escolha o serviço para chegar nesse visual.</p>`}
+      ${S.info.mirror && html`<button class="mirror-card" data-go="mirror"><span class="choice-name">Veja o cabelo dos sonhos em você</span>
+        <span>Mostre um exemplo, envie sua foto e veja o resultado.</span></button>`}
       <div class="choices">${S.info.services.map((s) => html`
         <button class="choice" data-service="${s.id}">
           <span class="choice-name">${s.name}</span>
@@ -86,7 +86,7 @@ const VIEWS = {
       <p class="summary"><strong>${S.service.name}</strong><br>${fmt.long(S.start)}, às ${fmt.time(S.start)}</p>
       <form id="who">${contact(me)}
         <label>Quer adiantar algo? <small>opcional</small>
-          <textarea name="note" rows="2" maxlength="500" placeholder="Detalhes de saúde podem ficar para a consulta.">${S.look && `Simulei no espelho: ${S.look}`}</textarea></label>
+          <textarea name="note" rows="2" maxlength="500" placeholder="Detalhes de saúde podem ficar para a consulta.">${S.look && 'Fiz a simulação no espelho e vou mostrar a foto de exemplo no dia.'}</textarea></label>
         ${consent()}
         <button class="primary">Agendar</button>
       </form>`);
@@ -131,7 +131,7 @@ const VIEWS = {
   },
 
   mirror() {
-    mirrorView($('#view'), S.info.mirror, { back: back('service', 'Serviços'), onBook: (look) => { S.look = look; go('service'); } });
+    mirrorView($('#view'), { back: back('service', 'Serviços'), onBook: () => { S.look = true; go('service'); } });
   },
 
   async mine() {

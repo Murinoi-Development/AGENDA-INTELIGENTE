@@ -9,7 +9,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Para você tirar uma foto e simular o cabelo no espelho.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Para você escolher uma foto e simular o cabelo no espelho.</string>
+	<string>Para você escolher as fotos e simular o cabelo no espelho.</string>
 	<key>CFBundleDisplayName</key>
         <string>Agenda Inteligente</string>
 	<key>CFBundleExecutable</key>

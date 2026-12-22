@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { newToken, sha, hashPassword, checkPassword } from './db.js';
 import { daySlots } from './schedule.js';
 import { ring } from './push.js';
-import { createMirror, describe, menu } from './mirror.js';
+import { createMirror } from './mirror.js';
 import * as T from './time.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
@@ -165,7 +165,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
 
   route('GET', '/api/health', () => ({ ok: true }));
   route('GET', '/api/info', () => ({
-    business: setting('business'), today: today(), mirror: mirrorReady() ? menu() : null, horizonDays: setting('rules').horizonDays,
+    business: setting('business'), today: today(), mirror: mirrorReady(), horizonDays: setting('rules').horizonDays,
     services: all('SELECT id, name, description, duration, price_cents FROM services WHERE active = 1 ORDER BY id'),
   }));
   route('GET', '/api/availability', ({ query, ip }) => {
@@ -229,18 +229,17 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   }));
   setInterval(mirror.sweep, 60_000).unref();
   const mirrorReady = () => { const m = setting('mirror'); return m.enabled && !!m.key && (!!modal || mirror.online()); };
-  const PHOTO = { maxBody: 3_000_000 };
+  const PHOTO = { maxBody: 6_000_000 };
   const jpeg = (v) => (typeof v === 'string' && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(v) ? v : fail(400, 'Envie uma foto em JPEG.'));
 
   route('POST', '/api/mirror', ({ body, ip }) => {
     if (!mirrorReady()) fail(503, 'O espelho está descansando agora. Tente mais tarde.');
     limit(ip, 'mirror', 15, 36e5);
-    if (body.consent !== true) fail(400, 'É preciso autorizar o uso da foto.');
-    const look = describe(body.look) ?? fail(400, 'Escolha ao menos uma mudança.');
-    const photo = jpeg(body.photo);
+    if (body.consent !== true) fail(400, 'É preciso autorizar o uso das fotos.');
+    const current = jpeg(body.current), example = jpeg(body.example);
     if (mirror.usedToday(today()) >= setting('mirror').daily) fail(429, 'As simulações de hoje acabaram. Volte amanhã.');
     if (mirror.full()) fail(503, 'Muita gente no espelho agora. Tente em um minuto.');
-    return { id: mirror.add(photo, look, today()), label: look.label };
+    return { id: mirror.add(current, example, today()) };
   }, false, PHOTO);
   route('GET', '/api/mirror/:id', ({ params }) => mirror.view(params.id) ?? fail(404, 'Essa simulação já foi apagada.'));
   route('DELETE', '/api/mirror/:id', ({ params }) => { mirror.remove(params.id); return { ok: true }; });

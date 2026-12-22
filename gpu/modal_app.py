@@ -1,12 +1,14 @@
 """Espelho de IA na Modal: a GPU liga quando a agenda chama e desliga quando a fila esvazia.
 
-A chamada que acorda a GPU não leva foto. A Modal guarda entradas e saídas de funções por
-alguns dias; por isso a foto é buscada na agenda por HTTPS e fica só na memória do contêiner.
+A chamada que acorda a GPU não leva fotos. A Modal guarda entradas e saídas de funções por
+alguns dias; por isso as fotos são buscadas na agenda por HTTPS e ficam só na memória do contêiner.
 """
 import modal
 
 SEGMENTADOR = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite"
 SOMA = "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0"
+
+GPU = "A100-80GB"  # o modelo ocupa perto de 60 GB
 
 app = modal.App("espelho-agenda")
 modelos = modal.Volume.from_name("espelho-modelos", create_if_missing=True)
@@ -21,32 +23,30 @@ imagem = (
 )
 
 
-@app.function(image=imagem, volumes={"/modelos": modelos}, timeout=3600)
+@app.function(image=imagem, volumes={"/modelos": modelos}, timeout=7200)
 def baixar():
     """Rode uma vez, sem GPU, para não pagar placa parada durante o download."""
-    from huggingface_hub import snapshot_download
-
     import worker
 
-    snapshot_download(worker.MODELO)
+    worker.baixar()
     modelos.commit()
 
 
-@app.cls(image=imagem, gpu="A10", volumes={"/modelos": modelos}, secrets=[segredo],
+@app.cls(image=imagem, gpu=GPU, volumes={"/modelos": modelos}, secrets=[segredo],
          max_containers=1, scaledown_window=2, startup_timeout=900, timeout=3600)
 class Espelho:
     @modal.enter()
     def ligar(self):
         import worker
 
-        self.segmentar, self.gerar = worker.abrir_segmentador(), worker.abrir_modelo()
+        self.motor = worker.abrir_segmentador(), worker.abrir_modelo(), worker.abrir_comparador()
 
     @modal.method()
     def trabalhar(self):
         import worker
 
         # Espera um pouco a mais: a cliente costuma testar outro visual em seguida.
-        worker.trabalhar(self.segmentar, self.gerar, ocioso=60)
+        worker.trabalhar(*self.motor, ocioso=60)
 
 
 @app.function(image=modal.Image.debian_slim(python_version="3.12").pip_install("fastapi[standard]"), max_containers=1)

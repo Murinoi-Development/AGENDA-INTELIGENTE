@@ -1,6 +1,6 @@
 # Espelho de IA: máquina com GPU
 
-Simula cortes, cores e finalizações na foto da cliente. O VPS da agenda não precisa de GPU: este programa roda em outra máquina, busca os pedidos por HTTPS e devolve o resultado. Nenhuma porta é aberta.
+A cliente mostra um exemplo e a foto de hoje; o espelho coloca o cabelo do exemplo nela. O VPS da agenda não precisa de GPU: este programa roda em outra máquina, busca os pedidos por HTTPS e devolve o resultado. Nenhuma porta é aberta.
 
 ```
 Cliente -> agenda (VPS, fila só na memória) <- busca pedidos - máquina com GPU
@@ -10,24 +10,24 @@ Cliente -> agenda (VPS, fila só na memória) <- busca pedidos - máquina com GP
 
 A GPU liga quando uma cliente pede e desliga cerca de um minuto depois da última simulação. A agenda precisa estar no ar com HTTPS.
 
-### Testar antes, só com uma foto
+### Testar antes, com duas fotos
 
-Não precisa da agenda no ar nem de segredos. Requer Node.js no computador. O `uv` traz o Python certo, sem mexer no do sistema (o Python do Xcode é antigo demais para a Modal):
+Não precisa da agenda no ar nem de segredos. Em um Mac:
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-Feche e abra o terminal, volte a esta pasta e entre na sua conta:
+Feche e abra o terminal, volte a esta pasta, entre na sua conta e rode o teste. Ele abre uma janela para cada foto:
 
 ```bash
 uvx --python 3.12 modal setup
 ```
 ```bash
-uvx --python 3.12 modal run testar_modal.py --foto minha-foto.jpg
+bash testar.sh
 ```
 
-Os resultados ficam em `gpu/resultados`. Neste teste, a foto pode ficar guardada na Modal por até 7 dias; use só foto sua ou de adulto que autorizou.
+Os resultados ficam em `gpu/resultados`, com a comparação hoje, exemplo e simulação. Use `bash testar.sh ambos` para comparar o modo rápido com o modo qualidade, que é bem mais lento e gasta mais. Neste teste, as fotos podem ficar guardadas na Modal por até 7 dias; use só foto sua ou de adulto que autorizou.
 
 ### Publicar
 
@@ -61,15 +61,15 @@ MODAL_SECRET=ws-...
 
 Defina também um limite de gasto na sua conta da Modal. Para ver o que aconteceu: `uvx --python 3.12 modal app logs espelho-agenda`.
 
-A foto nunca vai na chamada que acorda a GPU, porque a Modal guarda entradas e saídas de funções por até 7 dias. O contêiner busca a foto na agenda e a mantém só na memória.
+As fotos nunca vão na chamada que acorda a GPU, porque a Modal guarda entradas e saídas de funções por até 7 dias. O contêiner busca as fotos na agenda e as mantém só na memória.
 
 ## Máquina própria: o que é preciso
 
-- GPU NVIDIA com 16 GB de memória ou mais (com menos de 20 GB, parte do modelo fica na RAM e a simulação é mais lenta)
-- 32 GB de RAM e cerca de 40 GB de disco livre
+- GPU NVIDIA com 80 GB para velocidade total; com 48 GB, partes do modelo se alternam na placa e fica mais lento
+- 96 GB de RAM e cerca de 100 GB de disco livre
 - Linux com Docker e NVIDIA Container Toolkit
 
-Serve um computador no próprio salão ou uma GPU alugada.
+Um PC comum não atende a esse modelo; para um salão, a Modal costuma sair mais barata.
 
 ## Máquina própria: ligar
 
@@ -92,13 +92,17 @@ Se a GPU desligar, o espelho some sozinho para as clientes e a agenda segue norm
 
 ## Qualidade
 
-- Modelo: FLUX.2 [klein] 4B, licença Apache 2.0. As versões 9B e dev têm licença não comercial; não troque sem contratar a licença.
-- Só o cabelo muda: rosto, roupa e fundo voltam da foto original. Se o modelo alterar o rosto, a tentativa é descartada e refeita.
-- As opções e as instruções ficam em `server/mirror.js`.
+1. Do exemplo, só o cabelo é aproveitado. O rosto da outra pessoa é apagado antes de chegar ao modelo.
+2. A cabeça da cliente é recortada, para o modelo usar toda a resolução no cabelo.
+3. São criadas 4 versões. As que alteram o rosto são descartadas, e fica a mais parecida com o exemplo em corte, textura e cor.
+4. Rosto, roupa e fundo voltam da foto real, com luz e posição ajustadas.
+
+- Modelo: Qwen-Image-Edit-2511 com acelerador Lightning, ambos Apache 2.0. A comparação usa DINOv2.
+- Ajustes por variável de ambiente: `MODO` (`rapido` ou `qualidade`) e `VERSOES`.
 - Antes de divulgar, teste com fotos autorizadas de pessoas com tons de pele e tipos de cabelo variados.
 
 ## Privacidade
 
-A foto é reduzida no aparelho, perde localização e outros metadados, e passa só pela memória. É descartada ao fim da simulação; o resultado some em até 15 minutos ou quando a cliente apaga. Nada vai para banco, backup ou log. Em GPU alugada, a foto é processada por esse fornecedor: informe isso na sua política de privacidade.
+As fotos são reduzidas no aparelho, perdem localização e outros metadados, e passam só pela memória. São descartadas ao fim da simulação; o resultado some em até 15 minutos ou quando a cliente apaga. Nada vai para banco, backup ou log. Em GPU alugada, as fotos são processadas por esse fornecedor: informe isso na sua política de privacidade.
 
-Testes: `python -m unittest` (não precisa de GPU).
+Testes: `python -m unittest` (precisa de `numpy`, `pillow` e `opencv-python-headless`; não usa GPU).

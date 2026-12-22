@@ -3,6 +3,7 @@ import time
 import unittest
 from unittest import mock
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -10,60 +11,109 @@ import composicao as c
 import worker
 
 
-def cena(cabelo_ate=60):
-    """Cena artificial: rosto oval e cabelo em volta, sem foto de pessoa."""
-    y, x = np.mgrid[:320, :240]
-    classes = np.full((320, 240), c.FUNDO, np.uint8)
+def cena(cabelo_ate=60, tom=(40, 30, 20), escala=2):
+    """Cena artificial com textura: rosto oval, cabelo e fundo. Sem foto de pessoa."""
+    h, w = 320 * escala, 240 * escala
+    y, x = np.mgrid[:h, :w] / escala
+    classes = np.full((h, w), c.FUNDO, np.uint8)
+    classes[y > 240] = c.ROUPA
     classes[(x > 60) & (x < 180) & (y > 30) & (y < 120 + cabelo_ate)] = c.CABELO
     classes[((x - 120) / 40) ** 2 + ((y - 130) / 55) ** 2 < 1] = c.ROSTO
-    cores = np.array([[90, 120, 150], [40, 30, 20], [200, 160, 140], [210, 170, 150], [20, 20, 90], [0, 0, 0]], np.uint8)
-    img = cores[classes].astype(np.int16) + ((x * 7 + y * 13) % 11)[..., None]
-    return img.astype(np.uint8), classes
+    cores = np.array([[90, 120, 150], tom, [200, 160, 140], [210, 170, 150], [60, 60, 120], [0, 0, 0]], np.float32)
+    ruido = cv2.GaussianBlur(np.random.default_rng(1).normal(0, 60, (h, w)).astype(np.float32), (0, 0), 2)
+    return np.clip(cores[classes] + ruido[..., None], 0, 255).astype(np.uint8), classes
 
 
-class Testes(unittest.TestCase):
-    def test_so_o_cabelo_muda(self):
+def jpg(rgb):
+    b = io.BytesIO()
+    Image.fromarray(rgb).save(b, "JPEG", quality=95)
+    return b.getvalue()
+
+
+class Composicao(unittest.TestCase):
+    def test_so_o_cabelo_muda_mesmo_com_deslocamento_e_luz_diferentes(self):
         original, co = cena(120)
-        gerada, cg = cena(40)  # corte mais curto
-        gerada = gerada.copy()
-        gerada[cg == c.CABELO] = [200, 150, 60]
-        gerada[cg == c.FUNDO] = np.clip(gerada[cg == c.FUNDO].astype(int) + 25, 0, 255)  # modelo mexeu no fundo
-        r = c.compor(original, gerada, co, cg)
-        rosto = c.erodir(co == c.ROSTO, 6)
+        nova, cg = cena(40, (200, 150, 60))
+        m = np.float32([[1.03, 0, -6], [0, 1.03, 5]])  # zoom e deslocamento típicos do modelo
+        h, w = co.shape
+        nova = np.clip(cv2.warpAffine(nova, m, (w, h), borderMode=cv2.BORDER_REPLICATE).astype(int) + 12, 0, 255).astype(np.uint8)
+        cg_m = cv2.warpAffine(cg, m, (w, h), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
+        r, cabelo = c.compor(original, nova, co, cg_m)
+        rosto = c.erodir(co == c.ROSTO, 16)
         self.assertTrue(np.array_equal(r[rosto], original[rosto]))
-        self.assertTrue(np.array_equal(r[260:, :40], original[260:, :40]))
-        self.assertTrue(np.array_equal(r[60, 80], gerada[60, 80]))
+        self.assertTrue(np.array_equal(r[540:, :80], original[540:, :80]))
+        iou = (cabelo & (cg == c.CABELO)).sum() / (cabelo | (cg == c.CABELO)).sum()
+        self.assertGreater(iou, 0.95)
+        self.assertLess(np.abs(r[c.erodir(cg == c.CABELO, 6)].mean(0) - [200, 150, 60]).max(), 12)
 
-    def test_recusa_rosto_alterado_ou_deslocado(self):
+    def test_recusa_rosto_alterado_ou_muito_deslocado(self):
         original, co = cena()
         ruim = original.copy()
         ruim[co == c.ROSTO] = np.random.default_rng(0).integers(0, 255, ((co == c.ROSTO).sum(), 3))
         with self.assertRaises(c.RostoAlterado):
             c.compor(original, ruim, co, co)
+        liso = np.full_like(original, 128)
         with self.assertRaises(c.RostoAlterado):
-            c.compor(original, np.roll(original, 40, 1), co, np.roll(co, 40, 1))
+            c.compor(original, liso, co, np.roll(co, 80, 1))
 
-    def test_tenta_outra_semente_e_exige_rosto(self):
-        original, co = cena()
-        jpg = io.BytesIO()
-        Image.fromarray(original).save(jpg, "JPEG", quality=95)
-        sementes = []
+    def test_apaga_o_rosto_do_exemplo(self):
+        rgb, classes = cena()
+        rgb = rgb.copy()
+        rgb[c.erodir(classes == c.ROSTO, 12)] = [255, 0, 0]
+        guia = c.isolar_exemplo(rgb, classes)
+        centro = guia[guia.shape[0] // 2 - 5:guia.shape[0] // 2 + 25, guia.shape[1] // 2 - 10:guia.shape[1] // 2 + 10]
+        self.assertLess(centro.std(axis=(0, 1)).max(), 1)
 
-        def gerar(foto, _texto, semente):
-            sementes.append(semente)
-            return Image.new("RGB", foto.size) if semente == 0 else foto
 
-        def segmentar(rgb):
-            return co if rgb.any() else np.zeros_like(co)
+class Fluxo(unittest.TestCase):
+    def setUp(self):
+        self.atual, self.ca = cena(120)
+        self.exemplo, self.ce = cena(40, (200, 150, 60))
+        self.preto = np.zeros_like(self.ca)
 
-        saida = worker.simular(jpg.getvalue(), "x", segmentar, gerar)
-        self.assertEqual(sementes, [0, 1])
-        self.assertEqual(Image.open(io.BytesIO(saida)).size, (240, 320))
-        with self.assertRaises(worker.FotoInadequada):
-            worker.simular(jpg.getvalue(), "x", lambda rgb: np.zeros_like(co), gerar)
+    def segmentar(self, rgb):
+        """Segmentador falso: reconhece a cena pela cor do cabelo."""
+        h, w = rgb.shape[:2]
+        if not rgb.any():
+            return np.zeros((h, w), np.uint8)
+        loiro = rgb[..., 0].astype(int) - rgb[..., 2] > 100
+        mapa = self.ce if loiro.mean() > 0.03 else self.ca
+        return cv2.resize(mapa, (w, h), interpolation=cv2.INTER_NEAREST)
+
+    def test_escolhe_a_versao_mais_parecida_e_descarta_ruins(self):
+        usadas = []
+
+        def gerar(cliente, _guia, semente):
+            usadas.append(semente)
+            if semente == 0:
+                return Image.new("RGB", cliente.size)  # versão estragada
+            tom = (150, 60, 30) if semente == 1 else (200, 150, 60)
+            return Image.fromarray(cena(40, tom)[0]).resize(cliente.size)
+
+        with mock.patch.object(worker, "recorte_cabeca", lambda cl: (0, 0, cl.shape[1], cl.shape[0])):
+            saida, notas = worker.simular(jpg(self.atual), jpg(self.exemplo), self.segmentar, gerar, lambda a, b: 0.8, versoes=3)
+        self.assertEqual(usadas, [0, 1, 2])
+        self.assertEqual(min(notas, key=lambda n: n[2])[0], 2)
+        r = np.asarray(Image.open(io.BytesIO(saida)))
+        self.assertEqual(r.shape, self.atual.shape)
+        self.assertGreater(r[100, 160, 0], 160)  # ficou loiro
+        base = np.asarray(Image.open(io.BytesIO(jpg(self.atual))))
+        self.assertLess(np.abs(r[560:, :60].astype(int) - base[560:, :60]).mean(), 3)
+
+    def test_explica_foto_inadequada(self):
+        nada = jpg(np.zeros_like(self.atual))
+        with self.assertRaisesRegex(worker.FotoInadequada, "rosto"):
+            worker.simular(nada, jpg(self.exemplo), self.segmentar, None, None)
+        with self.assertRaisesRegex(worker.FotoInadequada, "exemplo"):
+            worker.simular(jpg(self.atual), nada, self.segmentar, None, None)
+
+    def test_recorte_contem_cabelo_e_rosto(self):
+        x0, y0, x1, y1 = c.recorte_cabeca(self.ca)
+        total = np.isin(self.ca, (c.ROSTO, c.CABELO))
+        self.assertEqual(total[y0:y1, x0:x1].sum(), total.sum())
 
     def test_desliga_quando_a_fila_esvazia(self):
-        fila, enviados = [{"id": "a", "image": "", "prompt": "x"}], []
+        fila, enviados = [{"id": "a", "current": "", "example": ""}], []
 
         def chamar(caminho, corpo):
             if caminho != "next":
@@ -73,9 +123,8 @@ class Testes(unittest.TestCase):
 
         with mock.patch.multiple(worker, chamar=chamar, URL="https://x", CHAVE="k"):
             inicio = time.monotonic()
-            worker.trabalhar(None, None, ocioso=1)
+            worker.trabalhar(None, None, None, ocioso=1)
         self.assertLess(time.monotonic() - inicio, 5)
-        self.assertEqual(enviados[0][0], "a")
         self.assertIn("error", enviados[0][1])
 
 

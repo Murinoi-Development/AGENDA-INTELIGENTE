@@ -104,9 +104,12 @@ dialog h2 { font-size: 1.5rem; padding-right: 2.5rem; } .close { position: absol
 .shot figcaption { position: absolute; left: 10px; bottom: 10px; z-index: 1; padding: .15rem .6rem; border-radius: 6px; background: rgb(37 43 32 / .8); color: #fff; font-size: .875rem; }
 .slider { width: min(100%, 420px); min-height: 44px; padding: 0; border: 0; background: none; accent-color: var(--moss); }
 .working img { animation: breathe 1.8s ease-in-out infinite alternate; } @keyframes breathe { to { opacity: .55; } }
-fieldset { border: 0; padding: 0; min-width: 0; } legend { font-weight: 600; margin-bottom: .5rem; padding: 0; }
-.chips { display: flex; flex-wrap: wrap; gap: .5rem; } .chips label { display: block; position: relative; font-weight: 500; }
-.chips input { position: absolute; inset: 0; opacity: 0; min-height: 0; height: 100%; cursor: pointer; } .chips span { display: grid; align-items: center; min-height: 44px; padding: .4rem .95rem; border: 1px solid #8b937e; border-radius: 10px; background: var(--paper); }
-.chips :checked + span { background: var(--moss); border-color: var(--moss); color: #fff; } .chips :focus-visible + span { outline: 3px solid var(--amber); outline-offset: 2px; }
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; max-width: 520px; margin-bottom: 1.25rem; }
+.slot { display: grid; gap: .5rem; align-content: start; min-width: 0; } .slot h2 { font: 600 1rem Figtree, sans-serif; }
+.frame { position: relative; aspect-ratio: 3 / 4; display: grid; place-items: center; overflow: hidden; border-radius: 16px; background: var(--paper); border: 2px dashed #8b937e; color: var(--soft); text-align: center; padding: .75rem; cursor: pointer; }
+.frame:hover { border-color: var(--moss); } .frame:focus-within { outline: 3px solid var(--amber); outline-offset: 2px; }
+.frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; } .frame.full { border: 0; }
+.frame input { position: absolute; inset: 0; opacity: 0; height: 100%; min-height: 0; cursor: pointer; }
+.mini { display: block; width: 96px; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 10px; } .ref { display: flex; gap: .8rem; align-items: center; margin-bottom: 1rem; }
 .filebtn { position: relative; cursor: pointer; } .filebtn input { position: absolute; inset: 0; opacity: 0; height: 100%; cursor: pointer; } .filebtn:focus-within { outline: 3px solid var(--amber); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .working img { animation: none; } }
