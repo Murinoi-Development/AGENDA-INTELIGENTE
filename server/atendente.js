@@ -51,6 +51,13 @@ const YES = /^(sim|s|isso|pode( ser)?|confirm\w*|ok|okay|certo|claro|perfeito|fe
 const NO = /^(nao|n|negativo|outro|outra|prefiro outro)\b/;
 const HELLO = /^\s*(oi+e?|ol[áa]|opa|e a[íi]|bom dia|boa tarde|boa noite|tudo (bem|bom)|hey|hello)(?![\p{L}])[\s,.!?]*/iu;
 
+/** Mensagens que não vão para a IA: vazias, emergência, contato pedido e a resposta a uma confirmação. */
+export function byRules(text, state) {
+  const q = norm(String(text ?? '').trim()), step = state?.step;
+  return !q || INTENTS.urgent.test(q) || (step === 'contact' && /\d{4}/.test(q) && !q.includes('?'))
+    || (step === 'confirm' && q.length < 25 && (YES.test(q) || /^(nao|n)$/.test(q)) && !/\b(outr[oa]|mud\w*|troc\w*|mas)\b/.test(q));
+}
+
 function clean(s, info) {
   s = s && typeof s === 'object' ? s : {};
   const w = s.wish && typeof s.wish === 'object' ? s.wish : {};
@@ -228,6 +235,7 @@ export function talk({ text = '', value = '', state, tokens = [], me = null }, a
   // ---------- toque em uma opção ----------
   if (value) {
     const [kind, ...rest] = String(value).split(':'), arg = rest.join(':');
+    if (kind === 'ask') return done(ask());
     if (kind === 'yes' && s.step === 'confirm') return done(confirm());
     if (kind === 'stop') { reset(); say('Combinado, seu horário continua marcado.'); return done(menu()); }
     if (kind === 'prices') { say(info.services.length ? priceText(info.services) : 'A agenda online está fechada no momento.'); return done(resume(bookThese([]))); }

@@ -25,7 +25,7 @@ principal() {
   fi
 
   # Só reinicia quando a mudança é do site. App, GPU e guias não mexem no servidor.
-  if git diff --quiet "$antiga" "$nova" -- server public package.json Dockerfile .dockerignore compose.yaml compose.traefik.yaml; then
+  if git diff --quiet "$antiga" "$nova" -- server public package.json package-lock.json Dockerfile .dockerignore compose.yaml compose.traefik.yaml; then
     git merge -q --ff-only "$nova"; aviso "Versão ${nova:0:7}: sem mudança no site."; exit 0
   fi
   # As fotos do espelho ficam só na memória: não interrompe uma simulação, por até 20 minutos.

@@ -149,3 +149,12 @@ dl { margin: 0; border-top: 1px solid var(--line); padding-top: .6rem; } dl div 
 #options { margin-bottom: 1rem; } #options .secondary { min-height: 44px; padding: .4rem 1rem; } #options:empty { display: none; }
 #say { grid-template-columns: 1fr auto; gap: .5rem; position: sticky; bottom: env(safe-area-inset-bottom); padding: .6rem 0; background: var(--mist); }
 @media (prefers-reduced-motion: reduce) { .typing i { animation: none; } }
+
+/* Voz */
+.fab { position: fixed; z-index: 6; right: 16px; bottom: calc(76px + env(safe-area-inset-bottom)); width: 60px; height: 60px; display: grid; place-items: center; border-radius: 50%; background: var(--amber); color: #fff; box-shadow: 0 4px 14px rgb(37 43 32 / .3); }
+.mic { display: flex; align-items: center; justify-content: center; gap: .7rem; min-height: 64px; padding: .7rem 1.2rem; border-radius: 16px; background: var(--moss); color: #fff; font-weight: 600; } .mic svg { flex: none; } .mic.on, #dictate.on { background: var(--amber); color: #fff; }
+dialog .log { margin: 0; } dialog .msg { background: var(--mist); } dialog .msg.mine { background: var(--moss); }
+#cards { display: grid; gap: .7rem; } #cards:empty { display: none; } .card { display: grid; gap: .25rem; border: 1.5px solid var(--moss); border-radius: 14px; padding: .9rem 1rem; } .card h3 { margin: 0 0 .15rem; } .card p { overflow-wrap: anywhere; } .card .actions, .card a { margin-top: .6rem; }
+#cmd { grid-template-columns: 1fr auto; gap: .5rem; } #say:has(#dictate) { grid-template-columns: 1fr auto auto; } #dictate { padding: .6rem .8rem; }
+.panel > main { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+@media (min-width: 860px) { .fab { right: 28px; bottom: 28px; } .panel > main { padding-bottom: 6rem; } }

@@ -26,7 +26,8 @@ const DEFAULTS = {
     instagram: 'robertafterapiacapilar_spa',
   },
   hours: { 0: [], 1: week, 2: week, 3: week, 4: week, 5: week, 6: [] },
-  attendant: { enabled: true, name: 'Assistente virtual', faq: [] },
+  attendant: { enabled: true, name: 'Assistente virtual', faq: [], facts: [], daily: 300 },
+  ai_usage: { day: '', messages: 0, usd: 0, month: '', month_usd: 0 },
   mirror: { enabled: false, daily: 40, key: '' },
   // Despesas e pró-labore começam zerados: sem eles, não há preço sugerido. Os comprimentos são um ponto de partida.
   pricing: {
@@ -94,6 +95,13 @@ export function openDb(path) {
     -- Perguntas que o atendente virtual não soube responder, sem nome nem contato.
     CREATE TABLE IF NOT EXISTS questions (
       id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, text TEXT NOT NULL, times INTEGER NOT NULL DEFAULT 1, at TEXT NOT NULL);
+    -- Recados deixados com a atendente, para a profissional responder.
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS quotes (
+      id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL, client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+      services TEXT NOT NULL, size TEXT NOT NULL DEFAULT '', price_cents INTEGER, note TEXT NOT NULL DEFAULT '',
+      valid_until TEXT NOT NULL, created TEXT NOT NULL, used TEXT);
     CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY);
   `);
 

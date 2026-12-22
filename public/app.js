@@ -9,7 +9,7 @@ import { mirrorView, leaveMirror } from './mirror.js';
 
 const root = $('#root');
 const S = { info: null, step: 'service', picked: [], size: '', moving: null, days: [], date: null, wish: '', start: null, booking: null };
-const PROGRESS = { service: 0.12, when: 0.45, who: 0.75, done: 1, mine: 1, wait: 0.45, mirror: 0.3, chat: 0.3 };
+const PROGRESS = { service: 0.12, when: 0.45, who: 0.75, done: 1, mine: 1, wait: 0.45, mirror: 0.3, chat: 0.3, quote: 0.3 };
 
 const mine = () => store.get('bookings') || [];
 /** Busca os horários deste aparelho; `complete` é falso se algum não pôde ser lido. */
@@ -97,7 +97,7 @@ const VIEWS = {
     render($('#view'), html`
       ${back('when', 'Trocar horário')}
       <h1>Falta só o seu contato</h1>
-      <p class="summary"><strong>${names()}</strong><br>${fmt.long(S.start)}, às ${fmt.time(S.start)}<br>${fmt.duration(total().duration)} · ${price(total().price_cents)}</p>
+      <p class="summary"><strong>${names()}</strong><br>${fmt.long(S.start)}, às ${fmt.time(S.start)}<br>${fmt.duration(total().duration)} · ${price(S.offer ? S.quote.price_cents : total().price_cents)}</p>
       <form id="who">${contact(me)}
         <label>Quer adiantar algo? <small>opcional</small>
           <textarea name="note" rows="2" maxlength="500" placeholder="Detalhes de saúde podem ficar para a consulta.">${S.look && 'Fiz a simulação no espelho e vou mostrar a foto de exemplo no dia.'}</textarea></label>
@@ -106,14 +106,14 @@ const VIEWS = {
       </form>`);
     onSubmit($('#who'), async (d) => {
       try {
-        S.booking = await api('/appointments', { method: 'POST', body: { ...d, services: S.picked, size: sized() ? S.size : '', start: S.start } });
+        S.booking = await api('/appointments', { method: 'POST', body: { ...d, services: S.picked, size: sized() ? S.size : '', start: S.start, ...(S.offer && { quote: S.offer }) } });
       } catch (e) {
         if (e.status === 409) { await loadDays(); go('when'); }
         throw e;
       }
       store.set('me', { name: d.name, phone: d.phone });
       remember(S.booking.token);
-      Object.assign(S, { look: null, picked: [], size: '' });
+      Object.assign(S, { look: null, picked: [], size: '', offer: null });
       go('done');
       refreshReminders(true);
     });
@@ -145,9 +145,20 @@ const VIEWS = {
     });
   },
 
+  quote() {
+    const q = S.quote;
+    render($('#view'), html`${back('service', 'Procedimentos')}<h1>Seu orçamento, ${firstName(q.name)}</h1>
+      <p class="summary"><strong>${q.service}</strong><br>${q.size && html`Cabelo ${q.size.toLowerCase()}<br>`}${fmt.duration(q.duration)} · ${price(q.price_cents)}<br>${q.valid ? `Vale até ${fmt.full(q.valid_until)}` : 'Este orçamento não vale mais'}</p>
+      ${q.note && html`<p>${q.note}</p>`}
+      <div class="stack">${q.valid && html`<button class="primary" id="use">Escolher o horário</button>`}
+        ${S.info.attendant && html`<button class="secondary" data-go="chat">Tirar uma dúvida</button>`}
+        ${!q.valid && html`<button class="secondary" data-go="service">Ver procedimentos</button>`}</div>`);
+    $('#use')?.addEventListener('click', (e) => busy(e.target, async () => { Object.assign(S, { picked: q.services, size: q.size, moving: null, date: null, offer: q.token }); await loadDays(); go('when'); }));
+  },
+
   chat() {
     const start = S.say; S.say = '';
-    chatView($('#view'), { back: back('service', 'Procedimentos'), name: S.info.attendant, tokens: mine, start,
+    chatView($('#view'), { back: back('service', 'Procedimentos'), name: S.info.attendant, ai: S.info.ai, tokens: mine, start,
       onBooked: (token) => { remember(token); refreshReminders(true); },
       onGo: (to, { booked, services, size }) => busy(null, async () => {
         if (to === 'done') { S.booking = await api(`/appointments/${booked}`); go('done'); }
@@ -199,7 +210,7 @@ function cart() {
       <label class="chip"><input type="radio" name="size" value="${x.name}" ${x.name === S.size && 'checked'}><span>${x.name}</span></label>`)}</div></fieldset>`}
     <div class="bar"><p role="status"><b>${n === 1 ? '1 procedimento' : `${n} procedimentos`}</b><span>${sized() && !S.size ? 'Escolha o comprimento' : `${fmt.duration(q.duration)} · ${price(q.price_cents)}`}</span></p>
       <button class="primary" data-next ${sized() && !S.size && 'disabled'}>Ver horários</button></div>`);
-  document.querySelectorAll('[name=size]').forEach((r) => { r.onchange = () => { S.size = r.value; cart(); $('[name=size]:checked').focus(); }; });
+  document.querySelectorAll('[name=size]').forEach((r) => { r.onchange = () => { S.size = r.value; S.offer = null; cart(); $('[name=size]:checked').focus(); }; });
 }
 
 const contact = (me) => html`
@@ -267,6 +278,7 @@ root.addEventListener('click', (e) => {
   if (b.dataset.go) go(b.dataset.go);
   else if (b.dataset.service) {
     const id = +b.dataset.service;
+    S.offer = null; // mudou a escolha: vale o preço da tabela
     S.picked = S.picked.includes(id) ? S.picked.filter((x) => x !== id) : [...S.picked, id].slice(0, 8);
     cart();
   } else if (b.dataset.next !== undefined) busy(b, async () => { S.moving = null; S.date = null; await loadDays(); go('when'); });
@@ -289,7 +301,12 @@ async function init() {
   }
   shell();
   refreshReminders();
-  const token = new URLSearchParams(location.search).get('a');
+  const offer = query.get('o');
+  if (offer) {
+    history.replaceState(null, '', location.pathname);
+    try { S.quote = { ...await api(`/quotes/${encodeURIComponent(offer)}`), token: offer }; go('quote', false); return; } catch (e) { toast(e.message, true); }
+  }
+  const token = query.get('a');
   if (token) {
     history.replaceState(null, '', location.pathname);
     try { S.booking = await api(`/appointments/${encodeURIComponent(token)}`); remember(token); go('done', false); return; }

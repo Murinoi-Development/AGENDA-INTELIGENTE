@@ -4,6 +4,7 @@ import { symbol } from './brand.js';
 import { onBack } from './voltar.js';
 import { S, STATUS, hooks, admin, dialog } from './painel.js';
 import { apptDialog, openAppt, confirmMove, caixaView } from './atender.js';
+import { commandDialog, micButton } from './comando.js';
 import { servicosView } from './servicos.js';
 
 const root = $('#root');
@@ -35,7 +36,8 @@ const TABS = [['agenda', 'Agenda'], ['clientes', 'Clientes'], ['servicos', 'Serv
 function shell() {
   render(root, html`<div class="panel">
     <nav class="tabs">${raw(symbol(1))}${TABS.map(([id, label]) => html`<button data-tab="${id}">${label}<i id="n-${id}"></i></button>`)}</nav>
-    <main id="view"></main></div>`);
+    <main id="view"></main>${micButton}</div>`);
+  $('#command').onclick = commandDialog;
 }
 async function boot() {
   const [info, services] = await Promise.all([api('/info'), admin('/services')]);
@@ -87,6 +89,8 @@ const VIEWS = {
     const row = (x, detail, action) => html`<li><div><b>${x.name}</b><span>${detail}</span></div><div class="row-actions">${action}</div></li>`;
     const wa = (x, msg, label) => html`<a class="secondary" target="_blank" rel="noopener" href="${whatsapp(x.phone, msg)}">${label}</a>`;
     render($('#view'), html`<h1>Radar</h1>
+      ${r.messages.length > 0 && html`<section><h2>Recados</h2><ul class="rows">${r.messages.map((m) => html`<li><div><b>${m.name}</b><span>${m.text}</span></div>
+        <div class="row-actions">${wa(m, `Olá, ${firstName(m.name)}! Aqui é da ${S.info.business.name}. Recebi seu recado: “${m.text}”. `, 'Responder')}<button class="link" data-heard="${m.id}">Resolvido</button></div></li>`)}</ul></section>`}
       <section><h2>A confirmar</h2>${r.pending.length ? html`<ul class="rows">${r.pending.map((a) =>
         row(a, `${a.service}, ${fmt.weekday(a.start)} ${fmt.short(a.start)} às ${fmt.time(a.start)}`, html`<button class="secondary" data-open="${a.id}">Abrir</button>`))}</ul>`
         : html`<p class="empty">Tudo confirmado.</p>`}</section>
@@ -104,6 +108,7 @@ const VIEWS = {
           <button class="secondary" data-unwait="${w.id}">Remover</button>`))}</ul>`
         : html`<p class="empty">Ninguém esperando vaga.</p>`}</section>`);
     $$('[data-teach]').forEach((b) => { b.onclick = () => { const x = r.questions.find((y) => y.id === +b.dataset.teach); faqDialog({ phrases: [x.text], question: x.id }); }; });
+    $$('[data-heard]').forEach((b) => { b.onclick = () => busy(b, async () => { await admin(`/messages/${b.dataset.heard}`, 'DELETE'); await refresh(); }); });
     $$('[data-drop]').forEach((b) => { b.onclick = () => busy(b, async () => { await admin(`/questions/${b.dataset.drop}`, 'DELETE'); await refresh(); }); });
     S.pending = [...r.pending, ...r.unclosed];
   },
@@ -149,12 +154,15 @@ const VIEWS = {
           ${num('daily', 'Limite de simulações por dia', mirror.daily, 1, 5000)}<button class="secondary">Salvar espelho</button></form>
         <button class="link" id="mirror-key">${mirror.hasKey ? 'Trocar a chave da GPU' : 'Criar chave da GPU'}</button></section>
       <section><h2>Atendente virtual</h2>
-        <p>Conversa com as clientes no site e no app: marca, troca e cancela horários, informa preços e expediente. Para outras dúvidas, usa só as respostas que você escrever aqui.</p>
+        <p>Conversa com as clientes no site e no app: marca, troca e cancela horários, informa preços e expediente. Para outras dúvidas, usa só o que você ensinar.</p>
+        <p class="hint">${bot.ai ? `Conversa com inteligência artificial ligada. Hoje: ${bot.usage.messages} ${bot.usage.messages === 1 ? 'mensagem' : 'mensagens'}. Gasto estimado neste mês: US$ ${bot.usage.month_usd.toFixed(2).replace('.', ',')}.` : 'Respondendo por regras fixas. Com a inteligência artificial ligada no servidor, ela conversa de forma natural e entende comandos livres.'}</p>
         <form id="bot"><label class="check"><input type="checkbox" name="enabled" ${bot.enabled && 'checked'}><span>Mostrar no agendamento</span></label>
-          <label>Nome <input name="name" required maxlength="40" value="${bot.name}"></label><button class="secondary fit">Salvar atendente</button></form>
+          <label>Nome <input name="name" required maxlength="40" value="${bot.name}"></label>
+          ${bot.ai && num('daily', 'Limite de mensagens com IA por dia', bot.daily, 0, 5000)}<button class="secondary fit">Salvar atendente</button></form>
         ${bot.faq.length > 0 && html`<ul class="rows">${bot.faq.map((f, i) => html`<li><button class="row-main" data-faq="${i}"><b>${f.phrases[0]}</b><span>${f.answer}</span></button></li>`)}</ul>`}
         ${IDEAS.some((x) => !bot.faq.some((f) => f.phrases.some((y) => norm(y) === norm(x[0])))) && html`<p class="hint">Dúvidas comuns para você responder:</p><div class="chips">${IDEAS.map((x, i) => !bot.faq.some((f) => f.phrases.some((y) => norm(y) === norm(x[0]))) && html`<button type="button" class="secondary" data-idea="${i}">${x[0]}</button>`)}</div>`}
-        <button class="secondary" data-faq="-1">Nova resposta</button></section>
+        <button class="secondary" data-faq="-1">Nova resposta</button>
+        ${bot.facts.length > 0 && html`<h3>Aprendido por voz</h3><ul class="rows">${bot.facts.map((f, i) => html`<li><div>${f}</div><button class="link danger" data-forget="${i}">Esquecer</button></li>`)}</ul>`}</section>
       <section><h2>Agenda no calendário do celular</h2>
         <p>Assine este endereço no Google Agenda ou no Calendário do iPhone para ver os atendimentos junto com seus compromissos. Quem tiver o link vê os nomes, então não compartilhe.</p>
         <div class="copy"><input readonly id="feed" aria-label="Endereço do calendário" value="${siteUrl(cfg.feed)}"><button class="secondary" id="copy">Copiar</button></div>
@@ -195,9 +203,10 @@ const VIEWS = {
     $('#bot').addEventListener('submit', (e) => {
       e.preventDefault();
       const f = e.target.elements;
-      busy($('button', e.target), async () => { await admin('/attendant', 'PUT', { ...bot, enabled: f.enabled.checked, name: f.name.value }); toast('Atendente salvo.'); });
+      busy($('button', e.target), async () => { await admin('/attendant', 'PUT', { ...bot, enabled: f.enabled.checked, name: f.name.value, ...(f.daily && { daily: +f.daily.value }) }); toast('Atendente salvo.'); });
     });
     $$('[data-faq]').forEach((b) => { b.onclick = () => faqDialog({ index: +b.dataset.faq }); });
+    $$('[data-forget]').forEach((b) => { b.onclick = () => busy(b, async () => { await admin('/attendant', 'PUT', { ...bot, facts: bot.facts.filter((_, i) => i !== +b.dataset.forget) }); await refresh(); }); });
     $$('[data-idea]').forEach((b) => { b.onclick = () => faqDialog({ phrases: IDEAS[+b.dataset.idea] }); });
     $('#mirror-key').onclick = (e) => {
       if (mirror.hasKey && !confirm('O espelho já está ligado. Se criar outra chave, ele para até você rodar o ligar.sh de novo no Mac. Continuar?')) return;

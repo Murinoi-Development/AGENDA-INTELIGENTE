@@ -11,6 +11,9 @@ services:
       VERSAO: ${VERSAO:-}
       # Vazio quando a agenda tem um endereço só dela.
       BASE_PATH: ${BASE_PATH:-}
+      # Atendente com IA (opcional): ligue com deploy/ligar-ia.sh
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      IA_MODELO: ${IA_MODELO:-}
       # Espelho de IA na Modal (opcional): veja gpu/README.md
       MODAL_URL: ${MODAL_URL:-}
       MODAL_KEY: ${MODAL_KEY:-}

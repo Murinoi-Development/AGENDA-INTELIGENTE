@@ -6,6 +6,10 @@
 	<string>$(CAPACITOR_DEBUG)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Para você falar com a atendente em vez de digitar.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Para transformar sua fala em texto para a atendente.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Para você tirar uma foto e simular o cabelo no espelho.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

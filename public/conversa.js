@@ -1,9 +1,10 @@
 // Conversa com o atendente virtual. As mensagens ficam só na memória desta tela.
-import { $, html, render, api, store, busy, whatsapp } from './ui.js';
+import { MIC, canListen, listen } from './voz.js';
+import { $, html, raw, render, api, store, busy, toast, whatsapp } from './ui.js';
 
-let log = [], state = {}, options = [], link = null, booked = null;
+let log = [], state = {}, options = [], link = null, booked = null, chat = '';
 
-export function chatView(view, { back, name, tokens, onBooked, onGo, start }) {
+export function chatView(view, { back, name, ai, tokens, onBooked, onGo, start }) {
   const draw = (typing = false) => {
     render($('#log', view), html`${log.map((m) => html`<p class="msg ${m.me && 'mine'}">${m.text}</p>`)}${typing && html`<p class="msg typing" aria-label="Escrevendo"><i></i><i></i><i></i></p>`}`);
     render($('#options', view), !typing && html`${link && html`<a class="secondary" target="_blank" rel="noopener" href="${link.phone ? whatsapp(link.phone, link.text) : `https://instagram.com/${link.instagram}`}">${link.label}</a>`}
@@ -14,14 +15,14 @@ export function chatView(view, { back, name, tokens, onBooked, onGo, start }) {
     if (text) log.push({ me: true, text });
     draw(true);
     try {
-      const r = await api('/chat', { method: 'POST', body: { text: value ? '' : text, value, state, tokens: tokens(), me: store.get('me') } });
+      const r = await api('/chat', { method: 'POST', body: { text: value ? '' : text, value, state, chat, tokens: tokens(), me: store.get('me') } });
       if (r.booked) {
         if (state.name) store.set('me', { name: state.name, phone: state.phone });
         booked = r.booked; onBooked(r.booked);
       }
       log.push(...r.messages.map((t) => ({ text: t })));
       ({ state, options } = r);
-      link = r.link ?? null;
+      link = r.link ?? null; chat = r.chat ?? chat;
     } catch (e) {
       log.push({ text: e.message });
       if (text) options = [{ label: 'Tentar de novo', value: `retry:${value}|${text}` }];
@@ -29,14 +30,22 @@ export function chatView(view, { back, name, tokens, onBooked, onGo, start }) {
     draw();
   }
   render(view, html`${back}<h1>${name}</h1><div id="log" class="log" role="log" aria-live="polite"></div><div id="options" class="chips"></div>
-    <form id="say"><label><span class="sr">Sua mensagem</span><input name="text" maxlength="300" autocomplete="off" enterkeyhint="send" placeholder="Escreva sua mensagem"></label><button class="primary">Enviar</button></form>
-    <p class="hint">Atendimento automático. Perguntas sem resposta são anotadas sem o seu contato, para a equipe responder.</p>`);
+    <form id="say"><label><span class="sr">Sua mensagem</span><input name="text" maxlength="600" autocomplete="off" enterkeyhint="send" placeholder="Escreva sua mensagem"></label>${canListen && html`<button type="button" class="secondary" id="dictate" aria-label="Falar">${raw(MIC)}</button>`}<button class="primary">Enviar</button></form>
+    <p class="hint">Atendimento por ${ai ? 'inteligência artificial' : 'um sistema automático'}. Perguntas sem resposta são anotadas sem o seu contato, para a equipe responder.</p>`);
   $('#say', view).addEventListener('submit', (e) => {
     e.preventDefault();
     const input = e.target.elements.text, text = input.value.trim();
     if (!text) return;
     input.value = '';
-    busy($('button', e.target), () => send(text));
+    busy($('button.primary', e.target), () => send(text));
+  });
+  let ear = null;
+  $('#dictate', view)?.addEventListener('click', async (e) => {
+    const b = e.currentTarget, input = $('#say input', view);
+    if (ear) { ear.stop(); return; }
+    b.classList.add('on');
+    try { ear = listen((t) => { input.value = t; }); input.value = (await ear.result) || input.value; input.focus(); } catch (err) { toast(err.message, true); }
+    ear = null; b.classList.remove('on');
   });
   let sending = false;
   $('#options', view).addEventListener('click', async (e) => {

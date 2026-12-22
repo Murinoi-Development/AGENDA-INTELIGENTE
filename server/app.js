@@ -7,6 +7,9 @@ import { daySlots } from './schedule.js';
 import { ring } from './push.js';
 import { createMirror } from './mirror.js';
 import { talk } from './atendente.js';
+import { converse } from './conversa.js';
+import { command } from './comando.js';
+import { createBrain } from './ia.js';
 import { norm } from '../public/parse.js';
 import { METHODS, quote } from '../public/pricing.js';
 import * as T from './time.js';
@@ -52,7 +55,7 @@ export function phoneBR(v) {
   return d;
 }
 
-export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', basePath = '', backup, fetcher, modal } = {}) {
+export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', basePath = '', backup, fetcher, modal, ai } = {}) {
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
@@ -209,7 +212,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   // `version` mostra qual commit está no ar; `busy`, se há simulação em andamento.
   route('GET', '/api/health', () => ({ ok: true, version: process.env.VERSAO || null, busy: mirror.busy() }));
   const publicInfo = () => ({
-    business: setting('business'), today: today(), mirror: mirrorReady(), horizonDays: setting('rules').horizonDays, attendant: attendantName(),
+    business: setting('business'), today: today(), mirror: mirrorReady(), horizonDays: setting('rules').horizonDays, attendant: attendantName(), ai: !!ai,
     sizes: setting('pricing').sizes,
     services: all('SELECT id, name, description, category, duration, price_cents, sized FROM services WHERE active = 1 ORDER BY id'),
   });
@@ -226,6 +229,14 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     }
     return { days: availability(plan(fromQuery(query), { online: true }).duration, from, days) };
   });
+  function quoteByToken(token) {
+    const q = get('SELECT q.*, c.name FROM quotes q JOIN clients c ON c.id = q.client_id WHERE q.token = ?', token) || fail(404, 'Orçamento não encontrado.');
+    const services = JSON.parse(q.services), list = services.map((id) => get('SELECT * FROM services WHERE id = ?', id));
+    const size = setting('pricing').sizes.find((z) => z.name === q.size);
+    return { name: q.name, services, size: q.size, service: list.map((x) => x.name).join(' + '), duration: quote(list, size).duration, price_cents: q.price_cents, note: q.note, valid_until: q.valid_until,
+      valid: !q.used && q.valid_until >= today() && list.every((x) => x.active) };
+  }
+  route('GET', '/api/quotes/:token', ({ params }) => quoteByToken(params.token));
   // As três ações abaixo servem ao site, aos apps e ao atendente virtual.
   function bookOnline(body, ip) {
     limit(ip, 'book', 12, 36e5);
@@ -236,6 +247,9 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     if (!T.isLocal(body.start)) fail(400, 'Horário inválido.');
     const token = tx(() => {
       const job = plan(body, { online: true });
+      const offer = body.quote ? quoteByToken(text(body.quote, 64)) : null;
+      if (offer?.valid && offer.size === job.size && String(offer.services) === String(job.items.map((i) => i.service_id))) job.price_cents = offer.price_cents;
+      else if (offer) fail(409, 'Este orçamento não vale mais para essa escolha. Peça um novo ou agende sem ele.');
       const [date, time] = body.start.split('T');
       if (!availability(job.duration, date, 1)[0].slots.some((s) => s.time === time))
         fail(409, 'Esse horário acabou de ser ocupado. Escolha outro.');
@@ -243,6 +257,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
       const open = get(`SELECT COUNT(*) AS n FROM appointments WHERE client_id = ? AND start > ?
         AND status IN ('scheduled','confirmed')`, client.id, localNow()).n;
       if (open >= 3) fail(409, 'Limite de agendamentos em aberto atingido. Fale conosco para marcar mais.');
+      if (offer) run('UPDATE quotes SET used = ? WHERE token = ?', localNow(), body.quote);
       return insertAppointment({ job, client, name, start: body.start, status: 'scheduled', origin: 'online', note }).token;
     });
     const a = byToken(token);
@@ -301,13 +316,31 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     if (get('SELECT COUNT(*) AS n FROM questions').n >= 200 && !get('SELECT 1 FROM questions WHERE key = ?', key)) return;
     run('INSERT INTO questions (key, text, at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET times = times + 1, at = excluded.at', key, clean, localNow());
   }
+  // ---------- inteligência artificial (opcional) ----------
+  function aiUsage() {
+    const u = setting('ai_usage'), day = today(), month = day.slice(0, 7);
+    return { day, messages: u.day === day ? u.messages : 0, usd: u.day === day ? u.usd : 0, month, month_usd: u.month === month ? u.month_usd : 0 };
+  }
+  const brain = ai && createBrain({ ...ai, clock: () => now().getTime(), onUsage: (usd) => { const u = aiUsage(); save('ai_usage', { ...u, usd: u.usd + usd, month_usd: u.month_usd + usd }); } });
+  /** Tenta com a IA; se ela faltar, atrasar ou passar do limite do dia, as regras fixas respondem. */
+  async function withBrain(fn, capped) {
+    const u = aiUsage();
+    if (!brain || (capped && u.messages >= (setting('attendant').daily ?? 300))) return fn(null);
+    const counted = { ...brain, say: (...a) => { if (capped) { const n = aiUsage(); save('ai_usage', { ...n, messages: n.messages + 1 }); } return brain.say(...a); } };
+    try { return await fn(counted); } catch (e) {
+      if (e instanceof HttpError || e.status === 429 && !e.headers) throw e;
+      console.error('IA indisponível:', e.status ?? '', String(e.message).slice(0, 200));
+      return fn(null);
+    }
+  }
   route('POST', '/api/chat', ({ body, ip }) => {
-    const { enabled, name, faq } = setting('attendant');
+    const { enabled, name, faq, facts = [] } = setting('attendant');
     if (!enabled) fail(404, 'O atendimento virtual está desligado.');
     limit(ip, 'chat', 150, 6e5);
     const tokens = Array.isArray(body.tokens) ? body.tokens.filter((t) => typeof t === 'string' && t.length < 64).slice(0, 20) : [];
-    return talk({ text: text(body.text, 300), value: text(body.value, 120), state: body.state, tokens, me: body.me && typeof body.me === 'object' ? body.me : null }, {
-      name, faq, missed, today: today(), now: localNow(), info: () => ({ ...publicInfo(), hours: setting('hours') }), booking: byToken,
+    const input = { text: text(body.text, 600), value: text(body.value, 120), state: body.state, chat: text(body.chat, 40), tokens, me: body.me && typeof body.me === 'object' ? body.me : null };
+    const agenda = {
+      name, faq, known: facts, missed, today: today(), now: localNow(), info: () => ({ ...publicInfo(), hours: setting('hours') }), booking: byToken, quote: (p) => plan(p),
       days: (p) => {
         const days = Math.min(60, setting('rules').horizonDays + 1);
         if (!p.booking) return availability(plan(p, { online: true }).duration, today(), days);
@@ -315,12 +348,137 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
         return availability(minutes(a), today(), days, { ignoreId: a.id });
       },
       book: (p) => bookOnline(p, ip), move: (token, start) => moveOnline(token, { start }, ip), cancel: cancelOnline,
-    });
+      message: (m) => {
+        limit(ip, 'message', 5, 36e5);
+        run('INSERT INTO messages (name, phone, text, at) VALUES (?,?,?,?)', text(m.name, 80, 'nome'), phoneBR(m.phone), text(m.text, 600, 'recado'), localNow());
+        notify('Recado de cliente', `${m.name} pediu um retorno.`);
+      },
+    };
+    return withBrain((b) => converse(input, agenda, b), !input.value);
   });
-  adminRoute('GET', '/attendant', () => setting('attendant'));
+
+  // ---------- comandos da profissional ----------
+  const names = (ids) => ids.map((id) => service(id).name).join(' + ');
+  function person(d) {
+    if (d.client_id != null) return get('SELECT id, name, phone FROM clients WHERE id = ?', d.client_id) || fail(404, 'Cliente não encontrada. Procure de novo pelo nome.');
+    const name = text(d.name, 80, 'nome da cliente');
+    if (!d.phone) fail(400, `${name} é cliente nova: falta o WhatsApp com DDD.`);
+    const phone = phoneBR(d.phone), known = get('SELECT id, name, phone FROM clients WHERE phone = ?', phone);
+    return known ?? { id: null, name, phone };
+  }
+  /** Valida uma proposta e devolve o cartão que a tela mostra. É refeito na hora de executar. */
+  function check(kind, d) {
+    const money = (c) => (c == null ? 'valor a combinar' : `R$ ${(c / 100).toFixed(2).replace('.', ',')}`), card = (title, lines, data) => ({ kind, title, lines, data });
+    const job = () => { const j = plan(d); if (d.price_cents != null) j.price_cents = int(d.price_cents, 0, 1e8, 'valor'); return j; };
+    if (kind === 'teach') {
+      const fact = text(d.fact, 300, 'o que ensinar');
+      return card('Ensinar à atendente', [fact], { fact });
+    }
+    if (kind === 'forget') {
+      if (!(setting('attendant').facts ?? []).includes(d.fact)) fail(404, 'Não encontrei esse fato entre os ensinados.');
+      return card('Esquecer', [d.fact], { fact: d.fact });
+    }
+    if (kind === 'book') {
+      if (!T.isLocal(d.start)) fail(400, 'Diga o dia e a hora.');
+      if (d.start < localNow()) fail(400, 'Esse horário já passou.');
+      const c = person(d), j = job();
+      assertFree(d.start, T.addMinutes(d.start, j.duration));
+      return card('Agendar', [c.name, names(d.services) + (j.size ? `, cabelo ${j.size.toLowerCase()}` : ''), when(d.start), money(j.price_cents)], { ...(c.id ? { client_id: c.id } : { name: c.name, phone: c.phone }), services: d.services, size: j.size, start: d.start, price_cents: d.price_cents ?? null });
+    }
+    if (kind === 'move' || kind === 'cancel') {
+      const a = apptById(d.id);
+      if (!['scheduled', 'confirmed'].includes(a.status) || a.started) fail(409, 'Esse atendimento não pode mais ser alterado.');
+      if (kind === 'cancel') return card('Cancelar atendimento', [a.name, a.service, when(a.start)], { id: a.id });
+      if (!T.isLocal(d.start)) fail(400, 'Diga o dia e a hora.');
+      assertFree(d.start, T.addMinutes(d.start, minutes(a)), a.id);
+      return card('Remarcar', [a.name, a.service, `De ${when(a.start)}`, `Para ${when(d.start)}`], { id: a.id, start: d.start });
+    }
+    if (kind === 'quote') {
+      const c = person(d), j = job(), days = int(d.days ?? 7, 1, 90, 'validade'), note = text(d.note, 300);
+      return card('Orçamento', [c.name, names(d.services) + (j.size ? `, cabelo ${j.size.toLowerCase()}` : ''), money(j.price_cents), `Vale por ${days} dias`, ...(note ? [note] : [])],
+        { ...(c.id ? { client_id: c.id } : { name: c.name, phone: c.phone }), services: d.services, size: j.size, price_cents: d.price_cents ?? null, days, note });
+    }
+    if (kind === 'reply') {
+      const m = d.message_id != null ? get('SELECT * FROM messages WHERE id = ?', d.message_id) || fail(404, 'Recado não encontrado.') : null;
+      const c = m ? { name: m.name, phone: m.phone } : person(d), body = text(d.text, 1000, 'mensagem');
+      return card('Responder', [c.name, body], { phone: c.phone, name: c.name, text: body, ...(m && { message_id: m.id }) });
+    }
+    if (kind === 'block') {
+      if (!T.isLocal(d.start) || !T.isLocal(d.end) || d.end <= d.start) fail(400, 'Confira início e fim do bloqueio.');
+      return card('Bloquear agenda', [`De ${when(d.start)}`, `Até ${when(d.end)}`, text(d.reason, 120)], { start: d.start, end: d.end, reason: text(d.reason, 120) });
+    }
+    return fail(400, 'Comando desconhecido.');
+  }
+  adminRoute('POST', '/command/run', ({ body }) => tx(() => {
+    const { data } = check(text(body.kind, 20), body.data && typeof body.data === 'object' ? body.data : {});
+    const attendant = setting('attendant'), known = attendant.facts ?? [];
+    switch (body.kind) {
+      case 'teach': {
+        if (known.length >= 120) fail(409, 'A atendente já guarda 120 fatos. Apague algum em Ajustes.');
+        if (!known.includes(data.fact)) save('attendant', { ...attendant, facts: [...known, data.fact] });
+        return { done: 'Aprendido.' };
+      }
+      case 'forget': save('attendant', { ...attendant, facts: known.filter((f) => f !== data.fact) }); return { done: 'Esquecido.' };
+      case 'book': {
+        const c = person(data), job = plan(data);
+        if (data.price_cents != null) job.price_cents = data.price_cents;
+        const a = apptById(insertAppointment({ job, client: c.id ? c : clientFor(c.name, c.phone), name: c.name, start: data.start, status: 'confirmed', origin: 'painel', note: '' }).id);
+        return { done: 'Agendado.', whatsapp: { phone: a.phone, kind: 'booked', name: a.name, service: a.service, start: a.start, token: a.token } };
+      }
+      case 'move': {
+        const a = apptById(data.id);
+        run('UPDATE appointments SET start = ?, end = ? WHERE id = ?', data.start, T.addMinutes(data.start, minutes(a)), a.id);
+        return { done: 'Remarcado.', whatsapp: { phone: a.phone, kind: 'moved', name: a.name, service: a.service, start: data.start, token: a.token } };
+      }
+      case 'cancel': {
+        const a = apptById(data.id);
+        run(`UPDATE appointments SET status = 'cancelled' WHERE id = ?`, a.id);
+        return { done: 'Cancelado.', whatsapp: { phone: a.phone, kind: 'cancelled', name: a.name, service: a.service, start: a.start } };
+      }
+      case 'quote': {
+        const c = person(data), owner = c.id ? c : clientFor(c.name, c.phone), job = plan(data), token = newToken(), valid = T.addDays(today(), data.days);
+        run('INSERT INTO quotes (token, client_id, services, size, price_cents, note, valid_until, created) VALUES (?,?,?,?,?,?,?,?)',
+          token, owner.id, JSON.stringify(data.services), job.size, data.price_cents ?? job.price_cents, data.note, valid, localNow());
+        return { done: 'Orçamento criado.', whatsapp: { phone: c.phone, kind: 'quote', name: c.name, service: names(data.services), price_cents: data.price_cents ?? job.price_cents, valid, token } };
+      }
+      case 'reply':
+        if (data.message_id) run('DELETE FROM messages WHERE id = ?', data.message_id);
+        return { done: 'Mensagem pronta.', whatsapp: { phone: data.phone, kind: 'text', text: data.text } };
+      default: run('INSERT INTO blocks (start, end, reason) VALUES (?,?,?)', data.start, data.end, data.reason); return { done: 'Período bloqueado.' };
+    }
+  }));
+  adminRoute('POST', '/command', ({ body }) => {
+    const { faq, facts = [] } = setting('attendant');
+    const day = (d) => (T.isDate(d) ? d : fail(400, 'Data inválida.'));
+    const desk = {
+      today: today(), now: localNow(), faq, known: facts, info: () => ({ ...publicInfo(), hours: setting('hours') }), check,
+      // Telefones não vão para a IA; ela trabalha com o id da cliente.
+      find: (name) => all('SELECT id, name, phone FROM clients ORDER BY name COLLATE NOCASE').filter((c) => norm(String(name)).split(/\s+/).filter(Boolean).every((p) => norm(c.name).split(/\s+/).some((x) => x.startsWith(p)))).slice(0, 8)
+        .map((c) => ({ id: c.id, nome: c.name, final_telefone: c.phone.slice(-4),
+          proximos: all(`SELECT a.id, a.start, ${LABEL} AS service FROM appointments a WHERE a.client_id = ? AND a.status IN ('scheduled','confirmed') AND a.start >= ? ORDER BY a.start LIMIT 5`, c.id, localNow()).map((a) => ({ atendimento_id: a.id, inicio: a.start, procedimentos: a.service })),
+          ultimo: get(`SELECT a.start, ${LABEL} AS service FROM appointments a WHERE a.client_id = ? AND a.status = 'done' ORDER BY a.start DESC LIMIT 1`, c.id) ?? null })),
+      agenda: (from, to) => ({
+        atendimentos: appts(`WHERE a.start >= ? AND a.start < ? AND a.status != 'cancelled' ORDER BY a.start LIMIT 80`, day(from), T.addDays(day(to), 1)).map((a) => ({ atendimento_id: a.id, inicio: a.start, fim: a.end, cliente: a.name, procedimentos: a.service, situacao: { scheduled: 'a confirmar', confirmed: 'confirmado', done: 'realizado', no_show: 'faltou' }[a.status] })),
+        bloqueios: all('SELECT start AS inicio, end AS fim, reason AS motivo FROM blocks WHERE start < ? AND end > ?', T.addDays(to, 1), from) }),
+      slots: (p, from) => availability(plan(p).duration, day(from), 14, { desk: true }).filter((d) => d.slots.length).slice(0, 7).map((d) => ({ dia: d.date, horarios: d.slots.map((x) => x.time) })),
+      cash: (from, to) => {
+        const end = T.addDays(day(to), 1), r = get('SELECT COALESCE(SUM(amount_cents),0) AS v, COALESCE(SUM(fee_cents),0) AS t, COUNT(DISTINCT appointment_id) AS n FROM payments WHERE at >= ? AND at < ?', day(from), end);
+        return { recebido_reais: r.v / 100, taxas_reais: r.t / 100, atendimentos_pagos: r.n,
+          a_receber_reais: get(`SELECT COALESCE(SUM(a.price_cents - (SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE appointment_id = a.id)),0) AS n FROM appointments a WHERE a.status = 'done' AND a.price_cents > 0`).n / 100 };
+      },
+      pending: () => ({ recados: all('SELECT id AS recado_id, name AS nome, text AS recado, at AS quando FROM messages ORDER BY id LIMIT 20'), duvidas: all('SELECT text AS pergunta, times AS vezes FROM questions ORDER BY times DESC LIMIT 15'),
+        a_confirmar: get(`SELECT COUNT(*) AS n FROM appointments WHERE status = 'scheduled' AND start >= ?`, localNow()).n }),
+    };
+    const said = text(body.text, 1000, 'comando');
+    return withBrain((b) => command({ text: said, chat: text(body.chat, 40) }, desk, b), false);
+  });
+  adminRoute('DELETE', '/messages/:id', ({ params }) => { run('DELETE FROM messages WHERE id = ?', params.id); return { ok: true }; });
+  adminRoute('GET', '/attendant', () => ({ facts: [], daily: 300, ...setting('attendant'), ai: !!ai, usage: aiUsage() }));
   adminRoute('PUT', '/attendant', ({ body }) => {
     if (!Array.isArray(body.faq) || body.faq.length > 60) fail(400, 'Confira as respostas.');
-    save('attendant', { enabled: body.enabled === true, name: text(body.name, 40, 'nome do atendente'), faq: body.faq.map((f) => {
+    const old = setting('attendant'), facts = body.facts ?? old.facts ?? [];
+    if (!Array.isArray(facts) || facts.length > 120) fail(400, 'Confira o que foi ensinado.');
+    save('attendant', { facts: facts.map((f) => text(f, 300)).filter(Boolean), daily: body.daily === undefined ? old.daily ?? 300 : int(body.daily, 0, 5000, 'limite por dia'), enabled: body.enabled === true, name: text(body.name, 40, 'nome do atendente'), faq: body.faq.map((f) => {
       const phrases = (Array.isArray(f?.phrases) ? f.phrases : []).slice(0, 12).map((p) => text(p, 150)).filter(Boolean);
       if (!phrases.length) fail(400, 'Escreva ao menos uma pergunta.');
       return { phrases, answer: text(f.answer, 600, 'resposta') };
@@ -564,6 +722,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   adminRoute('DELETE', '/clients/:id', ({ params }) => tx(() => {
     const c = get('SELECT * FROM clients WHERE id = ?', params.id) || fail(404, 'Cliente não encontrado.');
     run('DELETE FROM waitlist WHERE phone = ?', c.phone);
+    run('DELETE FROM messages WHERE phone = ?', c.phone);
     run('DELETE FROM clients WHERE id = ?', c.id);
     return { ok: true };
   }));
@@ -580,6 +739,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     pending: appts(`WHERE a.status = 'scheduled' AND a.start >= ? ORDER BY a.start`, localNow()),
     // Passou do horário e ninguém disse se aconteceu.
     unclosed: appts(`WHERE a.status IN ('scheduled','confirmed') AND a.end < ? ORDER BY a.start DESC LIMIT 30`, localNow()),
+    messages: all('SELECT * FROM messages ORDER BY id'),
     questions: all('SELECT id, text, times, at FROM questions ORDER BY times DESC, id DESC LIMIT 30'),
     waitlist: all('SELECT w.*, s.name AS service FROM waitlist w JOIN services s ON s.id = w.service_id ORDER BY w.id'),
   }));
@@ -736,7 +896,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
         if (!key || sha(req.headers.authorization?.replace(/^Bearer /, '') || '') !== key) fail(401, 'Chave da GPU inválida.');
       }
       const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req, r.maxBody) : {};
-      const out = r.handler({ params: match.groups ?? {}, query: url.searchParams, body, session, ip, isApp, secure, res });
+      const out = await r.handler({ params: match.groups ?? {}, query: url.searchParams, body, session, ip, isApp, secure, res });
       if (out.file) {
         res.setHeader('Content-Type', 'application/octet-stream');
         res.setHeader('Content-Disposition', `attachment; filename="${basename(out.file)}"`);

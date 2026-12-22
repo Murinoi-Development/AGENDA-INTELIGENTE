@@ -505,3 +505,130 @@ test('limite por visitante atrás da Cloudflare, sem aceitar endereço forjado',
   assert.equal(await tries('172.68.1.1', () => '200.2.2.2'), 429);
   assert.equal(await tries('45.1.1.1', (i) => `200.3.3.${i}`), 429); // quem não é a Cloudflare não escolhe o endereço
 });
+
+/** Modelo de mentira: responde na ordem combinada e guarda o que recebeu. */
+function fakeAI(...steps) {
+  const seen = [];
+  const create = async (params) => {
+    seen.push(structuredClone(params));
+    const step = steps.shift();
+    if (!step) throw new Error('sem roteiro');
+    if (step instanceof Error) throw step;
+    const usage = { input_tokens: 1000, output_tokens: 100 };
+    if (typeof step === 'string') return { stop_reason: 'end_turn', usage, content: [{ type: 'thinking', thinking: '', signature: 'x' }, { type: 'text', text: step }] };
+    if (step.stop) return { stop_reason: step.stop, usage, content: [{ type: 'tool_use', id: 'z', name: 'deixar_recado', input: {} }] };
+    return { stop_reason: 'tool_use', usage, content: step.map(([name, input], i) => ({ type: 'tool_use', id: `t${seen.length}${i}`, name, input })) };
+  };
+  return { seen, steps, ai: { model: 'claude-opus-5-6', create } };
+}
+const results = (params) => params.messages.at(-1).content.map((x) => x.content);
+
+test('atendente com IA: consulta, prepara e só reserva quando a cliente confirma', async (t) => {
+  const f = fakeAI(
+    [['ver_horarios', { procedimentos: [1], comprimento: null, a_partir_de: '2027-01-05', dias: 3 }]],
+    'Que bom te ver por aqui! Tenho amanhã de manhã, serve?',
+    [['preparar_agendamento', { procedimentos: [1], comprimento: null, inicio: '2027-01-05T03:00', nome: 'Ana Souza' }]],
+    [['preparar_agendamento', { procedimentos: [1], comprimento: null, inicio: '2027-01-05T09:00', nome: 'Ana Souza' }]],
+    'Perfeito, Ana! Confere para mim?');
+  const { call, login } = await start(t, { ai: f.ai });
+  const admin = await login();
+  let state = {}, chat;
+  const say = async (text, value = '') => { const r = (await call('POST', '/api/chat', { text, value, state, chat })).data; state = r.state; chat = r.chat ?? chat; return r; };
+  assert.equal((await call('GET', '/api/info')).data.ai, true);
+
+  let r = await say('Oi! queria cuidar do cabelo, meu zap é 35 99999-0001');
+  assert.deepEqual(r.messages, ['Que bom te ver por aqui! Tenho amanhã de manhã, serve?']);
+  assert.ok(r.options.length > 0 && r.options.every((o) => o.value.startsWith('slot:')));
+  assert.ok(!JSON.stringify(f.seen).includes('99999')); // o telefone não vai para a IA
+  assert.match(f.seen[0].messages[0].content, /TEL1/);
+  assert.match(results(f.seen[1])[0], /2027-01-05.*09:00/);
+
+  r = await say('pode ser às 9, sou a Ana Souza');
+  assert.match(results(f.seen[3])[0], /não está livre/); // horário inventado é recusado, e ela corrige
+  assert.equal(r.messages[0], 'Perfeito, Ana! Confere para mim?');
+  assert.match(r.messages[1], /Avaliação capilar\nterça, 05\/01, às 09:00[^]*Ana Souza/);
+  assert.equal((await admin('GET', '/agenda?from=2027-01-05&to=2027-01-05')).data.appointments.length, 0);
+  const calls = f.seen.length;
+  r = await say('sim'); // a confirmação não depende da IA
+  assert.equal(f.seen.length, calls);
+  assert.ok(r.booked);
+  assert.equal((await admin('GET', '/agenda?from=2027-01-05&to=2027-01-05')).data.appointments[0].phone, '35999990001');
+
+  // Histórico só cresce, com o mesmo texto de sistema e as mesmas ferramentas.
+  const [a, b] = [f.seen[1], f.seen[4]];
+  assert.deepEqual([a.system, a.tools], [b.system, b.tools]);
+  assert.deepEqual(b.messages.slice(0, a.messages.length), a.messages);
+  const { usage } = (await admin('GET', '/attendant')).data;
+  assert.equal(usage.messages, 2); assert.ok(usage.usd > 0);
+});
+
+test('atendente com IA: falha, recusa e limite do dia caem nas regras fixas; emergência nem passa por ela', async (t) => {
+  const f = fakeAI(Object.assign(new Error('fora do ar'), { status: 500, headers: {} }), { stop: 'refusal' }, [['deixar_recado', { nome: 'Bia', recado: 'Quer saber se pode levar a filha' }]], 'Me passa seu WhatsApp?', [['deixar_recado', { nome: 'Bia', recado: 'Quer saber se pode levar a filha' }]], 'Prontinho!');
+  const { call, login } = await start(t, { ai: f.ai });
+  const admin = await login();
+  const say = async (text, o = {}) => (await call('POST', '/api/chat', { text, state: {}, ...o })).data;
+  for (let i = 0; i < 2; i++) assert.match((await say('quanto custa a avaliação?')).messages[0], /Avaliação capilar: valor a combinar/);
+  assert.equal((await admin('GET', '/radar')).data.messages.length, 0); // ferramenta de resposta recusada não roda
+  assert.match((await say('estou com falta de ar e a cabeça inchou')).messages[0], /192/);
+  assert.equal(f.seen.length, 2);
+  const one = await say('fala com a dona pra mim, sou a Bia');
+  assert.match(results(f.seen[3])[0], /Falta o WhatsApp/);
+  await say('35 98888-7777', { chat: one.chat, state: one.state });
+  const [m] = (await admin('GET', '/radar')).data.messages;
+  assert.deepEqual([m.name, m.phone], ['Bia', '35988887777']);
+  const bot = (await admin('GET', '/attendant')).data;
+  await admin('PUT', '/attendant', { ...bot, daily: 0 });
+  assert.match((await say('quanto custa a avaliação?')).messages[0], /valor a combinar/);
+  assert.equal(f.steps.length, 0);
+});
+
+test('comando de voz: propõe, só muda ao confirmar, ensina a atendente e cria orçamento com link', async (t) => {
+  const f = fakeAI(
+    [['buscar_cliente', { nome: 'ana' }]],
+    [['marcar', { cliente_id: 1, nome: 'Ana', telefone: null, procedimentos: [1], comprimento: null, inicio: '2027-01-06T14:00', valor_centavos: 9000 }], ['ensinar', { fato: 'O salão aceita Pix e cartão.' }],
+      ['orcamento', { cliente_id: null, nome: 'Bia Lima', telefone: 'TEL1', procedimentos: [2], comprimento: null, valor_centavos: 25000, validade_dias: 7, observacao: null }]],
+    'Preparei os três.', 'Aceitamos sim!');
+  const { call, login } = await start(t, { ai: f.ai });
+  const admin = await login();
+  await call('POST', '/api/appointments', booking());
+  assert.equal((await call('POST', '/api/admin/command', { text: 'oi' })).status, 401);
+  const r = (await admin('POST', '/command', { text: 'Marca a Ana quarta às 14h por 90, aprende que aceita pix e cartão, e orça terapia pra Bia Lima 35 98888-7777 por 250' })).data;
+  assert.deepEqual(r.actions.map((a) => a.kind), ['book', 'teach', 'quote']);
+  assert.ok(!JSON.stringify(f.seen).includes('98888') && !JSON.stringify(f.seen).includes('35999990001'));
+  assert.equal((await admin('GET', '/clients')).data.length, 1); // nada mudou ainda
+  const done = [];
+  for (const a of r.actions) done.push((await admin('POST', '/command/run', { kind: a.kind, data: a.data })).data);
+  const [x] = (await admin('GET', '/agenda?from=2027-01-06&to=2027-01-06')).data.appointments;
+  assert.deepEqual([x.name, x.price_cents, x.status], ['Ana', 9000, 'confirmed']);
+  assert.equal((await admin('POST', '/command/run', r.actions[0])).status, 409); // horário já ocupado
+
+  // A atendente passa a saber.
+  await call('POST', '/api/chat', { text: 'aceita cartão?', state: {} });
+  assert.match(f.seen.at(-1).system[0].text, /O salão aceita Pix e cartão\./);
+
+  // O link do orçamento garante o preço combinado, uma vez.
+  const { token } = done[2].whatsapp;
+  const q = (await call('GET', `/api/quotes/${token}`)).data;
+  assert.deepEqual([q.name, q.service, q.price_cents, q.valid], ['Bia Lima', 'Terapia capilar', 25000, true]);
+  assert.equal(q.phone, undefined);
+  const book = (o) => call('POST', '/api/appointments', { name: 'Bia Lima', phone: '35988887777', consent: true, services: [2], size: '', quote: token, ...o });
+  assert.equal((await book({ services: [1], start: '2027-01-07T09:00' })).status, 409);
+  assert.equal((await book({ start: '2027-01-07T09:00' })).data.price_cents, 25000);
+  assert.equal((await book({ start: '2027-01-08T09:00' })).status, 409);
+});
+
+test('comando de voz sem IA: entende pedidos diretos', async (t) => {
+  const { call, login } = await start(t);
+  const admin = await login();
+  await call('POST', '/api/appointments', booking({ name: 'Ana Souza' }));
+  const say = async (text) => (await admin('POST', '/command', { text })).data;
+  let r = await say('Marca a Ana Souza sexta às 14h avaliação');
+  assert.deepEqual([r.actions[0].kind, r.actions[0].data.start, r.actions[0].data.client_id], ['book', '2027-01-08T14:00', 1]);
+  r = await say('Aprenda que aceitamos Pix');
+  assert.deepEqual(r.actions[0].data, { fact: 'Aceitamos Pix' });
+  r = await say('Faz um orçamento de terapia para Carla Dias 35 97777-6666');
+  assert.deepEqual([r.actions[0].kind, r.actions[0].lines[0], r.actions[0].data.phone], ['quote', 'Carla Dias', '35977776666']);
+  r = await say('Responde à Ana que pode trazer a filha');
+  assert.equal(r.actions[0].data.text, 'Olá, Ana! Pode trazer a filha');
+  assert.match((await say('blá blá')).reply, /Não entendi/);
+});
