@@ -12,13 +12,19 @@ A GPU liga quando uma cliente pede e desliga cerca de um minuto depois da últim
 
 ### Testar antes, só com uma foto
 
-Não precisa da agenda no ar nem de segredos. Requer Python e Node.js no computador:
+Não precisa da agenda no ar nem de segredos. Requer Node.js no computador. O `uv` traz o Python certo, sem mexer no do sistema (o Python do Xcode é antigo demais para a Modal):
 
 ```bash
-pip install modal && modal setup
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Feche e abra o terminal, volte a esta pasta e entre na sua conta:
+
+```bash
+uvx --python 3.12 modal setup
 ```
 ```bash
-modal run testar_modal.py --foto minha-foto.jpg
+uvx --python 3.12 modal run testar_modal.py --foto minha-foto.jpg
 ```
 
 Os resultados ficam em `gpu/resultados`. Neste teste, a foto pode ficar guardada na Modal por até 7 dias; use só foto sua ou de adulto que autorizou.
@@ -29,17 +35,17 @@ Os resultados ficam em `gpu/resultados`. Neste teste, a foto pode ficar guardada
 2. No seu computador, dentro desta pasta, entre na sua conta:
 
 ```bash
-pip install modal && modal setup
+uvx --python 3.12 modal setup
 ```
 
 3. No site da Modal, em **Secrets**, crie um segredo do tipo Custom chamado `espelho-agenda` com `AGENDA_URL` (`https://agenda.seudominio.com.br`) e `CHAVE_GPU` (a chave do passo 1).
 4. Baixe o modelo uma vez, sem gastar GPU, e publique:
 
 ```bash
-modal run modal_app.py::baixar
+uvx --python 3.12 modal run modal_app.py::baixar
 ```
 ```bash
-modal deploy modal_app.py
+uvx --python 3.12 modal deploy modal_app.py
 ```
 
 5. Copie o endereço de `acordar` que aparece no final. Nas configurações da Modal, crie um **Proxy Auth Token**.
@@ -53,7 +59,7 @@ MODAL_SECRET=ws-...
 
 7. Aplique com `sudo bash deploy/instalar.sh` e marque "Mostrar o espelho" em **Ajustes**.
 
-Defina também um limite de gasto na sua conta da Modal. Para ver o que aconteceu: `modal app logs espelho-agenda`.
+Defina também um limite de gasto na sua conta da Modal. Para ver o que aconteceu: `uvx --python 3.12 modal app logs espelho-agenda`.
 
 A foto nunca vai na chamada que acorda a GPU, porque a Modal guarda entradas e saídas de funções por até 7 dias. O contêiner busca a foto na agenda e a mantém só na memória.
 
