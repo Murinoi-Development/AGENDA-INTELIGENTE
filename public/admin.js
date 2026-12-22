@@ -20,7 +20,7 @@ function login() {
     <form><label>E-mail <input name="email" type="email" required autocomplete="username"></label>
       <label>Senha <input name="password" type="password" required autocomplete="current-password"></label>
       <button class="primary">Entrar</button></form>
-    <a class="link" href="${inApp ? './index.html' : '/'}">Ir para o agendamento</a></main>`);
+    <a class="link" href="${inApp ? './index.html' : './'}">Ir para o agendamento</a></main>`);
   $('form').addEventListener('submit', (e) => {
     e.preventDefault();
     busy($('button', e.target), async () => {
@@ -164,7 +164,7 @@ const VIEWS = {
         <button class="secondary" id="push">Ativar avisos</button></section>
       <section><h2>Cópia de segurança</h2>
         <p>O servidor guarda uma cópia por dia, por 14 dias. Baixe uma de vez em quando para ter os dados fora dele. O arquivo contém dados das clientes, então guarde em local seguro.</p>
-        <a class="secondary" href="/api/admin/backup" download>Baixar cópia agora</a></section>`}
+        <a class="secondary" href="${siteUrl('/api/admin/backup')}" download>Baixar cópia agora</a></section>`}
       <section><h2>Senha</h2><form id="pass"><div class="pair"><label>Senha atual <input type="password" name="current" required autocomplete="current-password"></label>
         <label>Nova senha <input type="password" name="next" required minlength="10" autocomplete="new-password"></label></div><button class="secondary">Trocar senha</button></form></section>
       <button class="secondary" id="logout">Sair do painel</button>`);

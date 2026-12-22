@@ -16,7 +16,9 @@ const read = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch 
 export const store = { get: read, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* modo privado */ } }, del: (k) => { try { localStorage.removeItem(k); } catch { /* idem */ } } };
 
 export const inApp = !!API_BASE;
-export const siteUrl = (path) => (API_BASE || location.origin) + path;
+// Endereço da agenda, na raiz do domínio ou dentro de um caminho como /agenda.
+const ROOT = API_BASE || new URL('.', import.meta.url).href.replace(/\/$/, '');
+export const siteUrl = (path) => ROOT + path;
 
 export async function api(path, { method = 'GET', body } = {}) {
   const headers = {};
@@ -24,7 +26,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   if (inApp && store.get('session')) headers.Authorization = `Bearer ${store.get('session')}`;
   let res;
   try {
-    res = await fetch(`${API_BASE}/api${path}`, { method, headers, body: body && JSON.stringify(body) });
+    res = await fetch(`${ROOT}/api${path}`, { method, headers, body: body && JSON.stringify(body) });
   } catch { throw Object.assign(new Error('Sem conexão. Verifique a internet e tente de novo.'), { status: 0 }); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || 'Algo deu errado. Tente de novo.'), { status: res.status });
@@ -76,5 +78,5 @@ export async function busy(button, fn) {
 }
 
 export function registerWorker() {
-  if (!inApp && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if (!inApp && 'serviceWorker' in navigator) navigator.serviceWorker.register(siteUrl('/sw.js')).catch(() => {});
 }

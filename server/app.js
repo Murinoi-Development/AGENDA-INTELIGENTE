@@ -43,7 +43,7 @@ export function phoneBR(v) {
   return d;
 }
 
-export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', backup, fetcher, modal } = {}) {
+export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', basePath = '', backup, fetcher, modal } = {}) {
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
@@ -371,7 +371,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   });
 
   const cookie = (value, maxAge, secure) =>
-    `sid=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+    `sid=${value}; Path=${basePath}/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
   route('POST', '/api/login', ({ body, ip, isApp, secure, res }) => {
     limit(ip, 'login', 10, 9e5);
     const admin = get('SELECT * FROM admins WHERE email = ?', text(body.email, 200).toLowerCase());
@@ -698,6 +698,9 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
       }
 
       const url = new URL(req.url, 'http://local');
+      // Publicada dentro de outro site, como em seusite.com/agenda.
+      if (basePath && url.pathname === basePath) { res.writeHead(308, { Location: `${basePath}/${url.search}` }).end(); return; }
+      if (basePath && url.pathname.startsWith(`${basePath}/`)) url.pathname = url.pathname.slice(basePath.length);
       if (!/^\/(api|calendario)\//.test(url.pathname)) {
         if (req.method !== 'GET' && req.method !== 'HEAD') fail(405, 'Método não permitido.');
         let path;

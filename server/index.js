@@ -16,16 +16,20 @@ if (MODAL_URL && !(MODAL_URL.startsWith('https://') && MODAL_KEY && MODAL_SECRET
   process.exit(1);
 }
 
+const basePath = (process.env.BASE_PATH || '').replace(/\/+$/, '');
+if (basePath && !/^\/[\w-]+$/.test(basePath)) { console.error('BASE_PATH deve ser como /agenda.'); process.exit(1); }
+
 const server = createServer(createApp(db, {
   trustProxy: process.env.TRUST_PROXY === '1',
   siteUrl: process.env.SITE_URL,
+  basePath,
   modal: MODAL_URL ? { url: MODAL_URL, key: MODAL_KEY, secret: MODAL_SECRET } : undefined,
   backup: () => dailyBackup(db, path, { force: true }),
 }));
 
 const copy = () => { try { dailyBackup(db, path); } catch (e) { console.error('Backup falhou:', e.message); } };
 if (path !== ':memory:') { copy(); setInterval(copy, 36e5).unref(); }
-server.listen(port, () => console.log(`Agenda em http://localhost:${port}  (painel: /admin)`));
+server.listen(port, () => console.log(`Agenda em http://localhost:${port}${basePath}  (painel: ${basePath}/admin)`));
 
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {

@@ -467,3 +467,14 @@ test('atendente: horário ocupado, ambiguidade, expediente e perguntas ensinadas
   await admin('PUT', '/attendant', { ...bot, enabled: false });
   assert.equal((await call('POST', '/api/chat', { text: 'oi' })).status, 404);
 });
+
+test('funciona dentro de um caminho de outro site', async (t) => {
+  const { call } = await start(t, { basePath: '/agenda' });
+  assert.equal((await call('GET', '/agenda/api/health')).data.ok, true);
+  assert.equal((await call('GET', '/api/health')).data.ok, true); // checagem interna do Docker
+  assert.match((await call('GET', '/agenda/admin')).data, /Painel da agenda/);
+  assert.match((await call('GET', '/agenda')).data, /Agend/); // segue o redirecionamento para /agenda/
+  assert.equal((await call('GET', '/agenda/..%2f..%2fpackage.json')).status, 404);
+  const login = await call('POST', '/agenda/api/login', { email: 'a@b.co', password: PASS });
+  assert.match(login.headers.get('set-cookie'), /Path=\/agenda\/; HttpOnly/);
+});

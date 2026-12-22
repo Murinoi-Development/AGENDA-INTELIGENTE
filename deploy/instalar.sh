@@ -18,15 +18,19 @@ if [ ! -f .env ]; then
   [[ "$DOMAIN" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || { echo "Domínio inválido. Informe sem https:// e sem barras."; exit 1; }
   [[ "$ADMIN_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || { echo "E-mail inválido."; exit 1; }
 
+  # Opcional, para publicar dentro de um site que já existe: BASE_PATH=/agenda
+  BASE_PATH=${BASE_PATH:-}
+  [[ -z "$BASE_PATH" || "$BASE_PATH" =~ ^/[A-Za-z0-9_-]+$ ]] || { echo "BASE_PATH deve ser como /agenda."; exit 1; }
+
   porta_ocupada() { ss -Hltn "sport = :$1" | grep -q .; }
   APP_PORT=3000
   while porta_ocupada "$APP_PORT"; do APP_PORT=$((APP_PORT + 1)); done
   PERFIL=https
-  if porta_ocupada 80 || porta_ocupada 443; then PERFIL=""; fi
-  (umask 077; printf 'DOMAIN=%s\nADMIN_EMAIL=%s\nAPP_PORT=%s\nCOMPOSE_PROFILES=%s\n' "$DOMAIN" "$ADMIN_EMAIL" "$APP_PORT" "$PERFIL" > .env)
+  if [ -n "$BASE_PATH" ] || porta_ocupada 80 || porta_ocupada 443; then PERFIL=""; fi
+  (umask 077; printf 'DOMAIN=%s\nADMIN_EMAIL=%s\nAPP_PORT=%s\nCOMPOSE_PROFILES=%s\nBASE_PATH=%s\n' "$DOMAIN" "$ADMIN_EMAIL" "$APP_PORT" "$PERFIL" "$BASE_PATH" > .env)
 fi
 valor() { sed -n "s/^$1=//p" .env; }
-DOMAIN=$(valor DOMAIN); APP_PORT=$(valor APP_PORT); PERFIL=$(valor COMPOSE_PROFILES)
+DOMAIN=$(valor DOMAIN); APP_PORT=$(valor APP_PORT); PERFIL=$(valor COMPOSE_PROFILES); BASE_PATH=$(valor BASE_PATH)
 
 # O domínio precisa apontar para este VPS antes de pedir o certificado.
 if ! getent ahostsv4 "$DOMAIN" >/dev/null; then
@@ -40,6 +44,9 @@ docker compose logs --no-log-prefix app | grep -A3 "Primeiro acesso" || true
 if [ -n "$PERFIL" ]; then
   echo "Pronto: https://$DOMAIN  (painel: https://$DOMAIN/admin)"
   echo "Se não abrir, confira se o DNS do domínio aponta para o IP deste VPS e se as portas 80 e 443 estão liberadas no firewall da Hostinger."
+elif [ -n "$BASE_PATH" ]; then
+  echo "A agenda está ligada na porta interna $APP_PORT. O site $DOMAIN não foi alterado."
+  echo "Falta encaminhar $DOMAIN$BASE_PATH para ela. Trecho para Nginx, dentro do 'server' desse site: deploy/nginx-caminho.conf"
 else
   echo "A agenda está ligada na porta interna $APP_PORT. Falta ligar https://$DOMAIN a ela."
   bash deploy/ligar-nginx.sh "$DOMAIN" "$APP_PORT"

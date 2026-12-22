@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const platform = process.argv[2];
 const url = (process.env.API_URL || '').replace(/\/+$/, '');
-const secure = /^https:\/\/[^/]+$/.test(url);
+const secure = /^https:\/\/[^/?#]+(\/[\w-]+)?$/.test(url);
 // Endereços da rede local, só para testar a versão de depuração do Android sem publicar o site.
 const local = platform === 'android' && /^http:\/\/(10|127|192\.168|172\.(1[6-9]|2\d|3[01]))\.[\d.]+(:\d+)?$/.test(url);
 if (!secure && !local) {

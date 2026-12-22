@@ -42,7 +42,7 @@ function shell() {
         <nav class="brand-links">
           <button class="link" data-go="mine">Meus horários</button>
           ${b.instagram && html`<a class="link" target="_blank" rel="noopener" href="https://instagram.com/${b.instagram}">Instagram</a>`}
-          <a class="link quiet" href="${inApp ? './admin.html' : '/admin'}">Área da profissional</a>
+          <a class="link quiet" href="${inApp ? './admin.html' : './admin'}">Área da profissional</a>
         </nav>
       </header>
       <main id="view" tabindex="-1"></main>
