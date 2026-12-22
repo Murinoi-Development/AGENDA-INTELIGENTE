@@ -27,7 +27,7 @@ uvx --python 3.12 modal setup
 bash testar.sh
 ```
 
-Os resultados ficam em `gpu/resultados`, com a comparação hoje, exemplo e simulação. Use `bash testar.sh ambos` para comparar o modo rápido com o modo qualidade, que é bem mais lento e gasta mais. Neste teste, as fotos podem ficar guardadas na Modal por até 7 dias; use só foto sua ou de adulto que autorizou.
+Os resultados ficam em `gpu/resultados`. A comparação mostra exemplo, hoje, sem cabelo, modo rápido e modo qualidade. Para gastar menos, use `bash testar.sh rapido`. Neste teste, as fotos podem ficar guardadas na Modal por até 7 dias; use só foto sua ou de adulto que autorizou.
 
 ### Publicar
 
@@ -92,13 +92,14 @@ Se a GPU desligar, o espelho some sozinho para as clientes e a agenda segue norm
 
 ## Qualidade
 
-1. Do exemplo, só o cabelo é aproveitado. O rosto da outra pessoa é apagado antes de chegar ao modelo.
-2. A cabeça da cliente é recortada, para o modelo usar toda a resolução no cabelo.
-3. São criadas 4 versões. As que alteram o rosto são descartadas, e fica a mais parecida com o exemplo em corte, textura e cor.
-4. Rosto, roupa e fundo voltam da foto real, com luz e posição ajustadas.
+1. A IA lê o exemplo e descreve corte, comprimento, franja, textura e cor. O comprimento também é medido na foto.
+2. O rosto do exemplo é desfocado antes de chegar ao gerador.
+3. O cabelo atual da cliente é retirado, para não influenciar o corte novo.
+4. O cabelo do exemplo é recriado em várias versões. As que alteram o rosto são descartadas, e fica a mais parecida em corte, comprimento e cor.
+5. Rosto, roupa e fundo voltam da foto real, com luz e posição ajustadas.
 
 - Modelo: Qwen-Image-Edit-2511 com acelerador Lightning, ambos Apache 2.0. A comparação usa DINOv2.
-- Ajustes por variável de ambiente: `MODO` (`rapido` ou `qualidade`) e `VERSOES`.
+- Ajustes por variável de ambiente: `MODO` (`qualidade`, o padrão, ou `rapido`) e `VERSOES`.
 - Antes de divulgar, teste com fotos autorizadas de pessoas com tons de pele e tipos de cabelo variados.
 
 ## Privacidade

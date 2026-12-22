@@ -54,8 +54,10 @@ def lado_a_lado(*fotos):
     return saida.getvalue()
 
 
-@app.function(image=imagem, gpu=GPU, volumes={"/modelos": modelos}, timeout=2400, scaledown_window=2, max_containers=2)
-def simular(atual, exemplo, modo):
+@app.function(image=imagem, gpu=GPU, volumes={"/modelos": modelos}, timeout=2400, scaledown_window=2, max_containers=1)
+def simular(atual, exemplo, modos):
+    import io
+
     import PIL.Image
 
     import worker
@@ -63,21 +65,41 @@ def simular(atual, exemplo, modo):
     PIL.Image.MAX_IMAGE_PIXELS = 100_000_000  # fotos grandes de celular, só neste teste
     atual, exemplo = preparar(atual), preparar(exemplo)
     inicio = time.monotonic()
-    motor = worker.abrir_segmentador(), worker.abrir_modelo(modo), worker.abrir_comparador()
-    ligou = time.monotonic()
+    tempos = {}
+
+    def marcar(nome):
+        nonlocal inicio
+        tempos[nome], inicio = round(time.monotonic() - inicio), time.monotonic()
+
+    motor = worker.abrir_segmentador(), worker.Motor(), worker.abrir_comparador()
+    marcar("ligar")
     try:
-        foto, notas = worker.simular(atual, exemplo, *motor, versoes=4 if modo == "rapido" else 2)
+        caso = worker.Caso(atual, exemplo, *motor)
     except worker.FotoInadequada as e:
-        return modo, str(e), None
-    return modo, {"resultado": foto, "comparacao": lado_a_lado(atual, exemplo, foto)}, (ligou - inicio, time.monotonic() - ligou, notas)
+        return {}, [str(e)], tempos
+    marcar("analisar")
+    partida = io.BytesIO()
+    caso.partida.save(partida, "JPEG", quality=92)
+    avisos = [f"Leitura do exemplo: {caso.descricao or 'sem descrição'}", f"Comprimento medido no exemplo: {caso.fim_ref}",
+              f"Cabelo atual retirado: {'sim' if caso.sem_cabelo else 'não'}"]
+    fotos, painel = {}, [exemplo, atual, partida.getvalue()]
+    for modo in modos:
+        try:
+            fotos[modo], notas = caso.criar(modo)
+            painel.append(fotos[modo])
+            avisos.append(f"{modo}: {notas}")
+        except worker.FotoInadequada as e:
+            avisos.append(f"{modo}: {e}")
+        marcar(modo)
+    return fotos | {"comparacao": lado_a_lado(*painel)}, avisos, tempos
 
 
 @app.local_entrypoint()
-def main(atual: str, exemplo: str, modo: str = "rapido"):
+def main(exemplo: str, atual: str, modo: str = "ambos"):
     if modo not in ("rapido", "qualidade", "ambos"):
         raise SystemExit("Use --modo rapido, qualidade ou ambos.")
     fotos = []
-    for caminho in (atual, exemplo):
+    for caminho in (exemplo, atual):
         arquivo = Path(caminho).expanduser()
         if not arquivo.is_file():
             raise SystemExit(f"Foto não encontrada: {arquivo}")
@@ -88,15 +110,14 @@ def main(atual: str, exemplo: str, modo: str = "rapido"):
     print("Conferindo os modelos. Na primeira vez são dezenas de GB e demora.")
     baixar.remote()
     print("Ligando a GPU e criando as versões.")
+    modos = ["rapido", "qualidade"] if modo == "ambos" else [modo]
+    imagens, avisos, tempos = simular.remote(fotos[1], fotos[0], modos)
     pasta = Path(__file__).resolve().parent / "resultados"
     pasta.mkdir(exist_ok=True)
     marca = time.strftime("%H%M%S")
-    for nome, saida, medidas in simular.starmap([(*fotos, m) for m in (["rapido", "qualidade"] if modo == "ambos" else [modo])]):
-        if isinstance(saida, str):
-            print(f"{nome}: {saida}")
-            continue
-        for tipo, dados in saida.items():
-            (pasta / f"{marca}-{nome}-{tipo}.jpg").write_bytes(dados)
-        ligar, criar, notas = medidas
-        print(f"{nome}: ligou em {ligar:.0f}s, simulou em {criar:.0f}s. Versões (forma, diferença de cor): {notas}")
-    print(f"Imagens em {pasta}")
+    for nome, dados in imagens.items():
+        (pasta / f"{marca}-{nome}.jpg").write_bytes(dados)
+    print("\n".join(avisos))
+    print(f"Segundos por etapa: {tempos}")
+    if imagens:
+        print(f"Imagens em {pasta}. Na comparação: exemplo, hoje, sem cabelo, {', '.join(modos)}.")

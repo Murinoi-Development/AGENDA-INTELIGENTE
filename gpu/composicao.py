@@ -47,20 +47,38 @@ def recorte_cabeca(classes):
 
 
 def isolar_exemplo(rgb, classes, manter_cabeca=True):
-    """Deixa só o cabelo do exemplo. O rosto da outra pessoa é apagado antes de chegar ao modelo."""
+    """Deixa só o cabelo do exemplo, com a cabeça desfocada para mostrar onde ele assenta.
+
+    O desfoque apaga os traços da outra pessoa antes de a imagem chegar ao gerador.
+    """
     cabelo = maior_parte(classes == CABELO)
     peso = cv2.GaussianBlur(dilatar(cabelo, 2).astype(np.float32), (0, 0), 1.5)[..., None]
     base = np.full(rgb.shape, 205, np.float32)
     area = cabelo.copy()
     if manter_cabeca:
-        pele = np.isin(classes, (ROSTO, CORPO)) & dilatar(cabelo, max(3, rgb.shape[1] // 10))
+        a, b, c, d = limites(cabelo)
+        pele = np.isin(classes, (ROSTO, CORPO)) & dilatar(cabelo, max(3, (c - a) // 3))
         if (classes == ROSTO).any():
-            base[pele] = np.median(rgb[classes == ROSTO], axis=0)  # silhueta lisa, sem traços
+            sigma = max(3.0, (c - a) / 8)
+            m = pele.astype(np.float32)
+            soma = cv2.GaussianBlur(rgb.astype(np.float32) * m[..., None], (0, 0), sigma)
+            borrada = soma / np.maximum(cv2.GaussianBlur(m, (0, 0), sigma), 1e-3)[..., None]
+            base[pele] = borrada[pele]
             area |= pele
     saida = rgb * peso + base * (1 - peso)
     x0, y0, x1, y1 = limites(area)
     m = int(0.06 * max(x1 - x0, y1 - y0)) + 1
     return np.clip(saida, 0, 255).astype(np.uint8)[max(0, y0 - m):y1 + m, max(0, x0 - m):x1 + m]
+
+
+def comprimento(classes):
+    """Onde o cabelo termina: distância até o queixo, em larguras de rosto. None se não der para medir."""
+    cabelo, rosto = maior_parte(classes == CABELO), classes == ROSTO
+    if not cabelo.any() or rosto.mean() < 0.005 or cabelo[-3:].any():  # sem rosto, ou cortado pela foto
+        return None
+    x0, _, x1, queixo = limites(maior_parte(rosto))
+    linhas = np.where(cabelo)[0]
+    return float((np.percentile(linhas, 98) - queixo) / (x1 - x0))
 
 
 def alinhar(original, gerada, classes_o, classes_g):
@@ -120,17 +138,24 @@ def conferir_rosto(original, gerada, classes_o, classes_g, raio):
         raise RostoAlterado("traços alterados")
 
 
-def compor(original, gerada, classes_o, classes_g):
-    """Junta o cabelo novo à foto real. Devolve a imagem e a máscara do cabelo novo."""
+def compor(original, gerada, classes_o, classes_g, sem_cabelo=False):
+    """Junta o cabelo novo à foto real. Devolve a imagem e a máscara do cabelo novo.
+
+    Com `sem_cabelo`, confere a etapa que retira o cabelo atual.
+    """
     gerada, classes_g, valida = alinhar(original, gerada, classes_o, classes_g)
     gerada = igualar_luz(original, gerada, classes_o, classes_g)
     raio = max(2, round(min(original.shape[:2]) / 200))
     conferir_rosto(original, gerada, classes_o, classes_g, raio)
     antes, depois = classes_o == CABELO, classes_g == CABELO
-    if depois.mean() < 0.005:
+    if sem_cabelo:
+        if depois.sum() > 0.12 * antes.sum():
+            raise RostoAlterado("cabelo atual não saiu por completo")
+    elif depois.mean() < 0.005:
         raise RostoAlterado("cabelo não encontrado na versão gerada")
     pele = erodir((classes_o == ROSTO) & ~depois, 2 * raio)
-    muda = dilatar(antes | depois, 3 * raio) & ~pele & erodir(valida, raio)
+    # Folga maior no cabelo antigo: fios soltos fora da máscara não podem sobrar.
+    muda = (dilatar(antes, 10 * raio) | dilatar(depois, 3 * raio)) & ~pele & erodir(valida, raio)
     peso = cv2.GaussianBlur(muda.astype(np.float32), (0, 0), raio)[..., None]
     peso[~valida] = 0
     saida = gerada * peso + original * (1 - peso)

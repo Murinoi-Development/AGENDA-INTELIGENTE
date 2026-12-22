@@ -79,7 +79,7 @@ export function mirrorView(view, { back, onBook }) {
       if (!active()) return;
       if (r.status === 'done') { compare(r); return; }
       if (r.status === 'failed') { discard(); setup(); toast(r.error, true); return; }
-      const text = r.status === 'running' ? 'Criando várias versões para escolher a mais parecida com o seu exemplo.'
+      const text = r.status === 'running' ? 'Criando várias versões para escolher a mais parecida com o seu exemplo. Leva alguns minutos.'
         : r.warming ? 'Ligando o espelho. A primeira simulação pode levar alguns minutos.'
           : r.ahead ? `Há ${r.ahead} na sua frente.` : 'Só um instante.';
       if ($('#state').textContent !== text) $('#state').textContent = text;

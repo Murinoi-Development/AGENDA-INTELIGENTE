@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 const KEEP_MS = 15 * 60_000;   // tudo some em até 15 minutos
-const LEASE_MS = 300_000;      // GPU que não responde perde o pedido
+const LEASE_MS = 600_000;      // GPU que não responde perde o pedido
 const ONLINE_MS = 45_000;
 const MAX_JOBS = 12;
 const CONTACT_MS = 5 * 60_000; // GPU chamada que não aparece

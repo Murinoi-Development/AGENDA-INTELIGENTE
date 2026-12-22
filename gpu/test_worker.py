@@ -62,7 +62,7 @@ class Composicao(unittest.TestCase):
         rgb[c.erodir(classes == c.ROSTO, 12)] = [255, 0, 0]
         guia = c.isolar_exemplo(rgb, classes)
         centro = guia[guia.shape[0] // 2 - 5:guia.shape[0] // 2 + 25, guia.shape[1] // 2 - 10:guia.shape[1] // 2 + 10]
-        self.assertLess(centro.std(axis=(0, 1)).max(), 1)
+        self.assertLess(centro.std(axis=(0, 1)).max(), 6)
 
 
 class Fluxo(unittest.TestCase):
@@ -80,32 +80,59 @@ class Fluxo(unittest.TestCase):
         mapa = self.ce if loiro.mean() > 0.03 else self.ca
         return cv2.resize(mapa, (w, h), interpolation=cv2.INTER_NEAREST)
 
-    def test_escolhe_a_versao_mais_parecida_e_descarta_ruins(self):
-        usadas = []
+    def motor(self, gerar):
+        return mock.Mock(gerar=gerar, descrever=lambda _: "Short copper hair.")
 
-        def gerar(cliente, _guia, semente):
-            usadas.append(semente)
+    def test_retira_o_cabelo_e_escolhe_a_versao_mais_parecida(self):
+        chamadas = []
+
+        def gerar(imagens, instrucao, semente, modo):
+            chamadas.append((len(imagens), semente, modo))
+            cliente = imagens[0]
+            if len(imagens) == 1:  # retirada: a primeira tentativa não tira nada
+                return cliente if semente == 0 else Image.fromarray(cena(-120, (90, 120, 150))[0]).resize(cliente.size)
+            self.assertIn("Short copper hair.", instrucao)
+            self.assertIn("hair was removed", instrucao)
             if semente == 0:
                 return Image.new("RGB", cliente.size)  # versão estragada
             tom = (150, 60, 30) if semente == 1 else (200, 150, 60)
             return Image.fromarray(cena(40, tom)[0]).resize(cliente.size)
 
-        with mock.patch.object(worker, "recorte_cabeca", lambda cl: (0, 0, cl.shape[1], cl.shape[0])):
-            saida, notas = worker.simular(jpg(self.atual), jpg(self.exemplo), self.segmentar, gerar, lambda a, b: 0.8, versoes=3)
-        self.assertEqual(usadas, [0, 1, 2])
-        self.assertEqual(min(notas, key=lambda n: n[2])[0], 2)
+        def segmentar(rgb):
+            h, w = rgb.shape[:2]
+            if h > 40 and np.abs(rgb[int(h * .15), int(w * .3):int(w * .7)].mean(0) - [90, 120, 150]).max() < 15:
+                calva = np.where(self.ca == c.CABELO, c.FUNDO, self.ca).astype(np.uint8)
+                return cv2.resize(calva, (w, h), interpolation=cv2.INTER_NEAREST)
+            return self.segmentar(rgb)
+
+        inteiro = lambda cl: (0, 0, cl.shape[1], cl.shape[0])
+        with mock.patch.object(worker, "recorte_cabeca", inteiro):
+            caso = worker.Caso(jpg(self.atual), jpg(self.exemplo), segmentar, self.motor(gerar), lambda a, b: 0.8)
+            self.assertTrue(caso.sem_cabelo)
+            saida, notas = caso.criar("qualidade", versoes=3)
+        self.assertEqual(chamadas, [(1, 0, "rapido"), (1, 1, "rapido"), (2, 0, "qualidade"), (2, 1, "qualidade"), (2, 2, "qualidade")])
+        self.assertEqual(min(notas, key=lambda n: n["cor"])["versao"], 3)
         r = np.asarray(Image.open(io.BytesIO(saida)))
         self.assertEqual(r.shape, self.atual.shape)
         self.assertGreater(r[100, 160, 0], 160)  # ficou loiro
         base = np.asarray(Image.open(io.BytesIO(jpg(self.atual))))
         self.assertLess(np.abs(r[560:, :60].astype(int) - base[560:, :60]).mean(), 3)
 
+    def test_mede_o_comprimento(self):
+        curto, longo = c.comprimento(cena(-40)[1]), c.comprimento(cena(110)[1])
+        self.assertLess(curto, -0.8)
+        self.assertGreater(longo, 0.4)
+        self.assertIn("neck completely bare", worker.frase_comprimento(curto))
+        cortada = cena(110)[1][:400]  # cabelo sai da foto: não dá para medir
+        self.assertIsNone(c.comprimento(cortada))
+
     def test_explica_foto_inadequada(self):
         nada = jpg(np.zeros_like(self.atual))
+        motor = self.motor(None)
         with self.assertRaisesRegex(worker.FotoInadequada, "rosto"):
-            worker.simular(nada, jpg(self.exemplo), self.segmentar, None, None)
+            worker.Caso(nada, jpg(self.exemplo), self.segmentar, motor, None)
         with self.assertRaisesRegex(worker.FotoInadequada, "exemplo"):
-            worker.simular(jpg(self.atual), nada, self.segmentar, None, None)
+            worker.Caso(jpg(self.atual), nada, self.segmentar, motor, None)
 
     def test_recorte_contem_cabelo_e_rosto(self):
         x0, y0, x1, y1 = c.recorte_cabeca(self.ca)

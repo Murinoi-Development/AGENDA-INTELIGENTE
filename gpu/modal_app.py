@@ -8,7 +8,7 @@ import modal
 SEGMENTADOR = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite"
 SOMA = "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0"
 
-GPU = "A100-80GB"  # o modelo ocupa perto de 60 GB
+GPU = "H200"  # rápida e com folga: o modelo ocupa perto de 60 GB
 
 app = modal.App("espelho-agenda")
 modelos = modal.Volume.from_name("espelho-modelos", create_if_missing=True)
@@ -39,7 +39,7 @@ class Espelho:
     def ligar(self):
         import worker
 
-        self.motor = worker.abrir_segmentador(), worker.abrir_modelo(), worker.abrir_comparador()
+        self.motor = worker.abrir_segmentador(), worker.Motor(), worker.abrir_comparador()
 
     @modal.method()
     def trabalhar(self):

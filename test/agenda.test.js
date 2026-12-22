@@ -221,7 +221,7 @@ test('espelho: só aparece com GPU ativa, guarda pouco e apaga a foto', async (t
 
   // GPU que trava: o pedido volta para a fila e depois expira.
   const second = (await ask()).data.id;
-  await gpu('next'); clock += 301_000;
+  await gpu('next'); clock += 601_000;
   assert.equal((await gpu('next')).data.id, second);
   clock += 15 * 60_000;
   assert.equal((await call('GET', `/api/mirror/${second}`)).status, 404);
@@ -258,7 +258,7 @@ test('espelho na Modal: acorda a GPU uma vez, sem enviar a foto, e avisa se ela 
   await gpu((await gpu('next')).data.id, { image: photo });
   clock += 90_000;
   const lost = await ask(); assert.equal(calls.length, 2); // já tinha desligado
-  clock += 301_000;
+  clock += 601_000;
   assert.equal((await view(lost)).status, 'failed');
   status = 401;
   const refused = await ask();

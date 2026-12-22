@@ -14,8 +14,8 @@ import urllib.request
 import numpy as np
 from PIL import Image
 
-from composicao import (CABELO, FUNDO, ROSTO, RostoAlterado, compor, diferenca_cor, dilatar, isolar_exemplo, maior_parte,
-                        recorte_cabeca)
+from composicao import (CABELO, FUNDO, ROSTO, RostoAlterado, compor, comprimento, diferenca_cor, dilatar, isolar_exemplo,
+                        limites, maior_parte, recorte_cabeca)
 
 URL = os.environ.get("AGENDA_URL", "").rstrip("/")
 CHAVE = os.environ.get("CHAVE_GPU", "")
@@ -23,16 +23,32 @@ MODELO = "Qwen/Qwen-Image-Edit-2511"  # Apache 2.0
 ACELERADOR = "lightx2v/Qwen-Image-Edit-2511-Lightning"
 ACELERADOR_ARQUIVO = "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"
 COMPARADOR = "facebook/dinov2-base"
-MODO = os.environ.get("MODO", "rapido")
+MODO = os.environ.get("MODO", "qualidade")
 VERSOES = int(os.environ.get("VERSOES", "4"))
 SEGMENTADOR = os.environ.get("SEGMENTADOR", "segmentador.tflite")
-INSTRUCAO = (
-    "Image 1 is a photo of a client. Image 2 shows only a hairstyle; the face was removed on purpose. "
-    "Give the client in image 1 exactly the hairstyle from image 2: same cut and length, same parting and fringe, same color with its roots, "
-    "highlights and tonal variation, same texture, curl pattern and volume. Fully replace her current hair, adapting the new hair naturally "
-    "to her head shape, pose and hairline. Finish it like the work of a master colorist and stylist: healthy shine, individual strands, soft "
-    "baby hairs, natural shadows on the skin, lit by the same light as image 1. "
-    "Keep her face, expression, skin texture, makeup, ears, clothing, body, framing and background of image 1 exactly unchanged. Real unretouched photograph."
+RETIRAR = (
+    "Remove all the hair from the head of the person in Picture 1: completely bald, clean shaven smooth scalp with natural skin tone, natural head shape. "
+    "Remove every strand over the forehead, ears, neck, shoulders and clothes, and naturally reveal the forehead, ears, neck, clothes and background behind it. "
+    "Keep the eyebrows, eyes, face, expression, makeup, clothing, framing, light and background exactly unchanged. Real unretouched photograph."
+)
+OBSERVAR = (
+    "You are a master hairdresser writing a precise recipe to recreate the haircut in this photo. Describe only the hair, never the person. "
+    "In one compact English paragraph of at most 110 words, state: cut name; exact length at the fringe, sides, nape and crown, relative to eyebrows, ears, jaw and shoulders; "
+    "layers and how the ends are cut; fringe shape and which side it falls to; parting; volume; texture (straight, wavy, curly or coily, sleek or choppy); "
+    "then color: root color, base color, highlight color and exactly where the lighter and darker zones are. "
+    "Judge the natural hair color as it would look in neutral daylight, discounting colored light in the scene."
+)
+APLICAR = (
+    "Picture 1 is a photo of a client{estado}. Picture 2 is the hairstyle reference, with the face blurred on purpose. "
+    "Put the hairstyle from Picture 2 on the client in Picture 1, copying it exactly: same haircut, same length at every point, same fringe, parting, layers, "
+    "volume and texture, same colors in the same places. {comprimento}{descricao}"
+    "The hair grows naturally from the client's own scalp and hairline and fits the head pose. Real human hair photographed with the same camera and light as Picture 1: "
+    "thousands of fine irregular strands, soft matte natural sheen, a few flyaway hairs, soft roots, natural shadow on the skin. "
+    "Keep the client's face, expression, skin texture, makeup, clothing, body, framing and background exactly unchanged. Real unretouched photograph."
+)
+EVITAR = (
+    "wig, helmet hair, plastic shiny hair, thick clumped strands, painted hair, 3d render, illustration, oversaturated color, neon color, "
+    "hair longer than the reference, blurry, different person, changed face"
 )
 Image.MAX_IMAGE_PIXELS = 6_000_000
 
@@ -63,43 +79,62 @@ def abrir_segmentador(caminho=SEGMENTADOR):
     return segmentar
 
 
-def abrir_modelo(modo=MODO):
-    """rapido: poucos segundos por versão. qualidade: 40 passos, bem mais lento."""
-    import math
+class Motor:
+    """Gerador de imagens e, com os mesmos pesos, o leitor que descreve o cabelo do exemplo."""
 
-    import torch
-    from diffusers import FlowMatchEulerDiscreteScheduler, QwenImageEditPlusPipeline
+    def __init__(self):
+        import math
 
-    if not torch.cuda.is_available():
-        sys.exit("Nenhuma GPU NVIDIA disponível.")
-    cabe = torch.cuda.get_device_properties(0).total_memory > 70e9
-    opcoes = {"torch_dtype": torch.bfloat16}
-    if cabe:
-        opcoes["device_map"] = "cuda"
-    if modo == "rapido":
-        # Agenda de ruído com que o acelerador de 4 passos foi treinado.
-        opcoes["scheduler"] = FlowMatchEulerDiscreteScheduler.from_config({
-            "base_image_seq_len": 256, "base_shift": math.log(3), "max_image_seq_len": 8192, "max_shift": math.log(3),
-            "num_train_timesteps": 1000, "shift": 1.0, "shift_terminal": None, "time_shift_type": "exponential",
-            "use_dynamic_shifting": True})
-    pipe = QwenImageEditPlusPipeline.from_pretrained(MODELO, **opcoes)
-    if modo == "rapido":
-        pipe.load_lora_weights(ACELERADOR, weight_name=ACELERADOR_ARQUIVO)
-        pipe.fuse_lora()
-        pipe.unload_lora_weights()
-    if not cabe:
-        pipe.enable_model_cpu_offload()
-    pipe.set_progress_bar_config(disable=True)
-    ajuste = {"num_inference_steps": 4, "true_cfg_scale": 1.0} if modo == "rapido" else {
-        "num_inference_steps": 40, "true_cfg_scale": 4.0,
-        "negative_prompt": "wig, helmet hair, plastic hair, painted, blurry, cartoon, different person, changed face"}
+        import torch
+        from diffusers import FlowMatchEulerDiscreteScheduler, QwenImageEditPlusPipeline
 
-    def gerar(cliente, exemplo, semente):
+        if not torch.cuda.is_available():
+            sys.exit("Nenhuma GPU NVIDIA disponível.")
+        cabe = torch.cuda.get_device_properties(0).total_memory > 70e9
+        self.pipe = QwenImageEditPlusPipeline.from_pretrained(
+            MODELO, torch_dtype=torch.bfloat16, **({"device_map": "cuda"} if cabe else {}))
+        self.pipe.load_lora_weights(ACELERADOR, weight_name=ACELERADOR_ARQUIVO)
+        if not cabe:
+            self.pipe.enable_model_cpu_offload()
+        self.pipe.set_progress_bar_config(disable=True)
+        self.agendas = {
+            "qualidade": self.pipe.scheduler,
+            # Agenda de ruído com que o acelerador de 4 passos foi treinado.
+            "rapido": FlowMatchEulerDiscreteScheduler.from_config({
+                "base_image_seq_len": 256, "base_shift": math.log(3), "max_image_seq_len": 8192, "max_shift": math.log(3),
+                "num_train_timesteps": 1000, "shift": 1.0, "shift_terminal": None, "time_shift_type": "exponential",
+                "use_dynamic_shifting": True}),
+        }
+
+    def gerar(self, imagens, instrucao, semente, modo):
+        """rapido: 4 passos com acelerador. qualidade: modelo completo, textura mais natural e bem mais lento."""
+        import torch
+
+        self.pipe.scheduler = self.agendas[modo]
+        if modo == "rapido":
+            self.pipe.enable_lora()
+            ajuste = {"num_inference_steps": 4, "true_cfg_scale": 1.0}
+        else:
+            self.pipe.disable_lora()
+            ajuste = {"num_inference_steps": 40, "true_cfg_scale": 4.0, "negative_prompt": EVITAR}
         with torch.inference_mode():
-            return pipe(image=[cliente, exemplo], prompt=INSTRUCAO, width=cliente.width, height=cliente.height,
-                        generator=torch.Generator("cpu").manual_seed(semente), **ajuste).images[0]
+            return self.pipe(image=imagens, prompt=instrucao, width=imagens[0].width, height=imagens[0].height,
+                             generator=torch.Generator("cpu").manual_seed(semente), **ajuste).images[0].convert("RGB")
 
-    return gerar
+    def descrever(self, imagem):
+        """Lê corte, comprimento, textura e cor do exemplo. Sem certeza, devolve vazio."""
+        import torch
+
+        processador, leitor = self.pipe.processor, self.pipe.text_encoder
+        fim = processador.tokenizer.convert_tokens_to_ids("<|im_end|>")
+        texto = ("<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>"
+                 f"{OBSERVAR}<|im_end|>\n<|im_start|>assistant\n")
+        entrada = processador(text=[texto], images=[imagem], return_tensors="pt").to(self.pipe._execution_device)
+        with torch.inference_mode():
+            saida = leitor.generate(**entrada, max_new_tokens=220, do_sample=False, eos_token_id=fim, pad_token_id=fim)
+        lido = processador.tokenizer.decode(saida[0, entrada["input_ids"].shape[1]:], skip_special_tokens=True)
+        lido = " ".join(lido.split())
+        return lido if lido.isascii() and "hair" in lido.lower() and len(lido) > 60 else ""
 
 
 def abrir_comparador():
@@ -134,60 +169,114 @@ def ajustar(imagem, pixels=1024 * 1024):
     return imagem.resize(tuple(max(16, round(v * k / 16) * 16) for v in imagem.size), Image.LANCZOS)
 
 
-def simular(atual, exemplo, segmentar, gerar, comparar, versoes=VERSOES):
-    """Cria várias versões e devolve a mais parecida com o exemplo, como JPEG, e as notas."""
-    original = np.asarray(abrir(atual))
-    classes = segmentar(original)
-    if (classes == ROSTO).mean() < 0.01:
-        raise FotoInadequada("Não encontramos seu rosto na foto de hoje. Tire de frente, com boa luz.")
-    ref = np.asarray(abrir(exemplo))
-    classes_ref = segmentar(ref)
-    if (classes_ref == CABELO).mean() < 0.03:
-        raise FotoInadequada("Não encontramos o cabelo na foto de exemplo. Use uma em que ele apareça inteiro e de perto.")
-    cabelo_ref = maior_parte(classes_ref == CABELO)
-    guia = ajustar(Image.fromarray(isolar_exemplo(ref, classes_ref)))
-    so_cabelo_ref = isolar_exemplo(ref, classes_ref, manter_cabeca=False)
+def frase_comprimento(r):
+    if r is None:
+        return ""
+    for teto, onde in ((-0.3, "The hair is very short: it ends around the ears and leaves the neck completely bare. "),
+                       (0.1, "The hair is short: it ends at the jaw and leaves the neck bare. "),
+                       (0.55, "The hair ends at mid neck, above the shoulders. "), (1.1, "The hair ends at the shoulders. "),
+                       (1.9, "The hair ends at the upper chest. ")):
+        if r < teto:
+            return onde
+    return "The hair is long, falling well below the chest. "
 
-    x0, y0, x1, y1 = recorte_cabeca(classes)
-    recorte = Image.fromarray(original[y0:y1, x0:x1])
-    trabalho = ajustar(recorte)
-    base = np.asarray(trabalho)
-    classes_base = segmentar(base)
 
-    melhor, notas = None, []
-    # Se todas forem recusadas, tenta mais algumas antes de desistir.
-    for semente in range(versoes + 3):
-        if semente >= versoes and melhor:
-            break
-        gerada = np.asarray(gerar(trabalho, guia, semente).convert("RGB").resize(trabalho.size, Image.LANCZOS))
-        try:
-            final, cabelo = compor(base, gerada, classes_base, segmentar(gerada))
-        except RostoAlterado as e:
-            print(f"versão {semente + 1} descartada: {e}", flush=True)
-            continue
-        mapa = np.where(cabelo, CABELO, FUNDO)
-        forma = comparar(isolar_exemplo(final, mapa, manter_cabeca=False), so_cabelo_ref)
-        cor = diferenca_cor(final, cabelo, ref, cabelo_ref)
-        nota = forma - cor / 60
-        notas.append((semente, round(forma, 3), round(cor, 1)))
-        if melhor is None or nota > melhor[0]:
-            melhor = nota, final
-    if melhor is None:
-        raise FotoInadequada("Não conseguimos um resultado fiel com essa foto. Tire outra, de frente e com boa luz.")
+class Caso:
+    """Tudo o que se aprende das duas fotos antes de criar as versões."""
 
-    # Volta ao tamanho original; fora da área alterada, os pixels são os da foto real.
-    novo = np.asarray(Image.fromarray(melhor[1]).resize(recorte.size, Image.LANCZOS)).astype(np.float32)
-    antigo = np.asarray(Image.fromarray(base).resize(recorte.size, Image.LANCZOS)).astype(np.float32)
-    mudou = np.abs(melhor[1].astype(np.int16) - base).max(axis=2) > 2
-    peso = np.asarray(Image.fromarray(dilatar(mudou, 3).astype(np.uint8) * 255).resize(recorte.size, Image.BILINEAR), np.float32)[..., None] / 255
-    saida = original.copy()
-    real = original[y0:y1, x0:x1].astype(np.float32)
-    # Onde a mudança é parcial, preserva o detalhe fino da câmera.
-    alfa = np.clip(np.abs(novo - antigo).max(axis=2, keepdims=True) / 12, 0, 1) * peso
-    saida[y0:y1, x0:x1] = np.clip((real + novo - antigo) * (1 - alfa) * peso + novo * alfa + real * (1 - peso) * (1 - alfa) + 0.5, 0, 255)
-    arquivo = io.BytesIO()
-    Image.fromarray(saida).save(arquivo, "JPEG", quality=94, subsampling=0)
-    return arquivo.getvalue(), notas
+    def __init__(self, atual, exemplo, segmentar, motor, comparar):
+        self.segmentar, self.motor, self.comparar = segmentar, motor, comparar
+        self._ler_exemplo(np.asarray(abrir(exemplo)))
+        self._ler_cliente(np.asarray(abrir(atual)))
+
+    def _ler_exemplo(self, foto):
+        classes = self.segmentar(foto)
+        cabelo = classes == CABELO
+        if cabelo.mean() < 0.01:
+            raise FotoInadequada("Não encontramos o cabelo na foto de exemplo. Use uma em que ele apareça inteiro e de perto.")
+        # Aproxima da cabeça: o exemplo pode ser qualquer foto, até de corpo inteiro.
+        a, b, c, d = limites(maior_parte(cabelo))
+        folga = int(0.6 * max(c - a, d - b))
+        foto = foto[max(0, b - folga):d + folga, max(0, a - folga):c + folga]
+        if min(foto.shape[:2]) < 200:
+            raise FotoInadequada("O cabelo está muito pequeno na foto de exemplo. Use uma foto mais de perto.")
+        foto = np.asarray(ajustar(Image.fromarray(foto)))
+        classes = self.segmentar(foto)
+        if not (classes == CABELO).any():
+            raise FotoInadequada("Não encontramos o cabelo na foto de exemplo. Use uma em que ele apareça inteiro e de perto.")
+        self.ref, self.cabelo_ref = foto, maior_parte(classes == CABELO)
+        self.guia = ajustar(Image.fromarray(isolar_exemplo(foto, classes)))
+        self.so_cabelo_ref = isolar_exemplo(foto, classes, manter_cabeca=False)
+        self.fim_ref = comprimento(classes)
+        self.descricao = self.motor.descrever(Image.fromarray(foto))
+
+    def _ler_cliente(self, foto):
+        self.original, classes = foto, self.segmentar(foto)
+        if (classes == ROSTO).mean() < 0.01:
+            raise FotoInadequada("Não encontramos seu rosto na foto de hoje. Tire de frente, com boa luz.")
+        self.area = x0, y0, x1, y1 = recorte_cabeca(classes)
+        self.trabalho = ajustar(Image.fromarray(foto[y0:y1, x0:x1]))
+        self.base = np.asarray(self.trabalho)
+        self.classes = self.segmentar(self.base)
+        # Com o cabelo atual na imagem, o modelo tende a manter o comprimento dele. Por isso ele sai antes.
+        self.partida, self.sem_cabelo = self.trabalho, False
+        if (self.classes == CABELO).mean() < 0.01:
+            return
+        for semente in range(3):
+            limpa = np.asarray(self.motor.gerar([self.trabalho], RETIRAR, semente, "rapido").resize(self.trabalho.size, Image.LANCZOS))
+            try:
+                pronta, _ = compor(self.base, limpa, self.classes, self.segmentar(limpa), sem_cabelo=True)
+            except RostoAlterado as e:
+                print(f"retirada {semente + 1} descartada: {e}", flush=True)
+                continue
+            self.partida, self.sem_cabelo = Image.fromarray(pronta), True
+            return
+
+    def criar(self, modo=MODO, versoes=VERSOES):
+        """Cria versões e devolve a mais parecida com o exemplo, como JPEG, e as notas de cada uma."""
+        instrucao = APLICAR.format(
+            estado=", whose hair was removed to receive a new one" if self.sem_cabelo else ". Fully replace the current hair",
+            comprimento=frase_comprimento(self.fim_ref),
+            descricao=f"Hairdresser's notes on Picture 2: {self.descricao} " if self.descricao else "")
+        melhor, notas = None, []
+        # Se todas forem recusadas, tenta mais algumas antes de desistir.
+        for semente in range(versoes + 3):
+            if semente >= versoes and melhor:
+                break
+            gerada = np.asarray(self.motor.gerar([self.partida, self.guia], instrucao, semente, modo).resize(self.trabalho.size, Image.LANCZOS))
+            try:
+                final, cabelo = compor(self.base, gerada, self.classes, self.segmentar(gerada))
+            except RostoAlterado as e:
+                print(f"versão {semente + 1} descartada: {e}", flush=True)
+                continue
+            mapa = np.where(cabelo, CABELO, FUNDO)
+            forma = self.comparar(isolar_exemplo(final, mapa, manter_cabeca=False), self.so_cabelo_ref)
+            cor = diferenca_cor(final, cabelo, self.ref, self.cabelo_ref)
+            fim = comprimento(np.where(cabelo, CABELO, np.where(self.classes == CABELO, FUNDO, self.classes)))
+            erro = 0.0 if fim is None or self.fim_ref is None else abs(fim - self.fim_ref)
+            nota = forma - cor / 100 - 0.4 * min(erro, 1.5)
+            notas.append({"versao": semente + 1, "forma": round(forma, 2), "cor": round(cor, 1), "comprimento": round(erro, 2)})
+            if melhor is None or nota > melhor[0]:
+                melhor = nota, final
+        if melhor is None:
+            raise FotoInadequada("Não conseguimos um resultado fiel com essa foto. Tire outra, de frente e com boa luz.")
+        return self._devolver(melhor[1]), notas
+
+    def _devolver(self, final):
+        """Volta ao tamanho original; fora da área alterada, os pixels são os da foto real."""
+        x0, y0, x1, y1 = self.area
+        tamanho = x1 - x0, y1 - y0
+        novo, antigo = (np.asarray(Image.fromarray(i).resize(tamanho, Image.LANCZOS)).astype(np.float32) for i in (final, self.base))
+        mudou = dilatar(np.abs(final.astype(np.int16) - self.base).max(axis=2) > 2, 3)
+        peso = np.asarray(Image.fromarray(mudou.astype(np.uint8) * 255).resize(tamanho, Image.BILINEAR), np.float32)[..., None] / 255
+        real = self.original[y0:y1, x0:x1].astype(np.float32)
+        # Onde a mudança é parcial, preserva o detalhe fino da câmera.
+        alfa = np.clip(np.abs(novo - antigo).max(axis=2, keepdims=True) / 12, 0, 1) * peso
+        saida = self.original.copy()
+        saida[y0:y1, x0:x1] = np.clip((real + (novo - antigo) * peso) * (1 - alfa) + novo * alfa + 0.5, 0, 255)
+        arquivo = io.BytesIO()
+        Image.fromarray(saida).save(arquivo, "JPEG", quality=94, subsampling=0)
+        return arquivo.getvalue()
 
 
 def baixar():
@@ -204,10 +293,10 @@ def conferir_ambiente():
         sys.exit("Defina AGENDA_URL (com https://) e CHAVE_GPU.")
 
 
-def atender(pedido, segmentar, gerar, comparar):
+def atender(pedido, segmentar, motor, comparar):
     inicio = time.monotonic()
     try:
-        imagem, _ = simular(base64.b64decode(pedido["current"]), base64.b64decode(pedido["example"]), segmentar, gerar, comparar)
+        imagem, _ = Caso(base64.b64decode(pedido["current"]), base64.b64decode(pedido["example"]), segmentar, motor, comparar).criar()
         resposta = {"image": base64.b64encode(imagem).decode()}
     except FotoInadequada as e:
         resposta = {"error": str(e)}
@@ -221,7 +310,7 @@ def atender(pedido, segmentar, gerar, comparar):
     print(f"Pedido concluído em {time.monotonic() - inicio:.1f}s", flush=True)
 
 
-def trabalhar(segmentar, gerar, comparar, ocioso=None):
+def trabalhar(segmentar, motor, comparar, ocioso=None):
     """Atende a fila. Com `ocioso` (segundos), encerra ao ficar sem pedidos, para a GPU desligar."""
     conferir_ambiente()
     espera, ultimo = 1, time.monotonic()
@@ -239,7 +328,7 @@ def trabalhar(segmentar, gerar, comparar, ocioso=None):
             espera = min(espera * 2, 30)
             continue
         if "id" in pedido:
-            atender(pedido, segmentar, gerar, comparar)
+            atender(pedido, segmentar, motor, comparar)
             ultimo, limite = time.monotonic(), ocioso
         else:
             time.sleep(1)
@@ -249,9 +338,9 @@ def trabalhar(segmentar, gerar, comparar, ocioso=None):
 def main():
     conferir_ambiente()
     print("Carregando o modelo; na primeira vez ele é baixado e pode demorar.", flush=True)
-    segmentar, gerar, comparar = abrir_segmentador(), abrir_modelo(), abrir_comparador()
+    segmentar, motor, comparar = abrir_segmentador(), Motor(), abrir_comparador()
     print("GPU pronta.", flush=True)
-    trabalhar(segmentar, gerar, comparar)
+    trabalhar(segmentar, motor, comparar)
 
 
 if __name__ == "__main__":
