@@ -32,10 +32,13 @@ const SLOTS = [
 export function mirrorView(view, { back, onBook }) {
   const mine = ++run;
   const active = () => mine === run;
-  let versions = [], chosen = 0, edits = 0, wish = ''; // opções e ajustes, só na memória desta tela
+  let versions = [], chosen = 0, edits = 0, wish = '', problem = ''; // opções e ajustes, só na memória desta tela
+
+  /** O motivo da falha fica na tela até a próxima tentativa; um aviso rápido passaria despercebido. */
+  const alertBox = () => problem && html`<p class="advice" role="alert">${problem}</p>`;
 
   function setup() {
-    render(view, html`${back}<h1>Veja o cabelo dos sonhos em você</h1>
+    render(view, html`${back}<h1>Veja o cabelo dos sonhos em você</h1>${alertBox()}
       <div class="duo">${SLOTS.map((s) => html`<div class="slot"><h2>${s.title}</h2>
         <label class="frame ${photos[s.id] && 'full'}">${photos[s.id] ? html`<img src="${src(photos[s.id])}" alt="${s.alt}">` : s.empty}
           <input type="file" accept="image/*" ${s.camera && 'capture="user"'} data-photo="${s.id}" aria-label="${photos[s.id] ? `Trocar: ${s.title}` : s.empty}"></label>
@@ -49,7 +52,7 @@ export function mirrorView(view, { back, onBook }) {
       try {
         const next = await shrink(i.files[0]);
         if (!active()) return;
-        photos[i.dataset.photo] = next;
+        photos[i.dataset.photo] = next; problem = '';
         const agreed = $('[name=consent]', view).checked;
         setup();
         $('[name=consent]', view).checked = agreed;
@@ -69,22 +72,24 @@ export function mirrorView(view, { back, onBook }) {
     discard();
     const { id } = await api('/mirror', { method: 'POST', body: { ...body, consent: true } });
     if (!active()) { api(`/mirror/${id}`, { method: 'DELETE' }).catch(() => {}); return; }
-    job = id;
+    job = id; problem = '';
+    window.scrollTo(0, 0);
     render(view, html`<h1>${title}</h1><figure class="shot working"><img src="${src(image)}" alt=""></figure><p id="state" role="status">Só um instante.</p>
       ${versions.length > 0 && html`<button class="secondary" id="cancel">Cancelar e voltar</button>`}`);
-    $('#cancel')?.addEventListener('click', () => { discard(); failed(); });
+    $('#cancel')?.addEventListener('click', () => { discard(); problem = ''; failed(); });
     const current = () => active() && job === id;
     for (let failures = 0; current();) {
       await new Promise((r) => setTimeout(r, 1500));
       if (!current()) return;
       let r;
       try { r = await api(`/mirror/${id}`); failures = 0; } catch (e) {
-        if (e.status === 0 && ++failures < 5) continue;
+        // Celular bloqueado, troca de rede ou servidor reiniciando: o pedido continua valendo.
+        if ((e.status === 0 || e.status >= 500) && (document.hidden || ++failures < 40)) continue;
         r = { status: 'failed', error: e.message };
       }
       if (!current()) return;
-      if (r.status === 'done') { discard(); done(r.images); return; }
-      if (r.status === 'failed') { discard(); failed(); toast(r.error, true); return; }
+      if (r.status === 'done') { discard(); done(r.images); window.scrollTo(0, 0); return; }
+      if (r.status === 'failed') { discard(); problem = r.error; failed(); window.scrollTo(0, 0); return; }
       const state = r.status === 'running' ? text
         : r.warming ? 'Ligando o espelho. A primeira simulação pode levar alguns minutos.'
           : r.ahead ? `Há ${r.ahead} na sua frente.` : 'Só um instante.';
@@ -94,9 +99,11 @@ export function mirrorView(view, { back, onBook }) {
 
   function compare() {
     const { image } = versions[chosen];
-    render(view, html`<h1>Olha você!</h1>
-      <figure class="shot compare" style="--cut:50%"><img src="${src(photos.current)}" alt="Seu cabelo hoje"><img class="after" src="${src(image)}" alt="Simulação do novo cabelo"><figcaption>Simulação por IA</figcaption></figure>
-      <input class="slider" type="range" min="0" max="100" value="50" aria-label="Comparar hoje e simulação">
+    render(view, html`<h1>Olha você!</h1>${alertBox()}
+      <figure class="shot compare" style="--new:100%"><img src="${src(photos.current)}" alt="Seu cabelo hoje"><img class="after" src="${src(image)}" alt="Simulação do novo cabelo"><figcaption>Simulação por IA</figcaption></figure>
+      <div class="versus"><button type="button" data-show="0" aria-pressed="false">Hoje</button>
+        <input class="slider" type="range" min="0" max="100" value="100" aria-label="Quanto do novo cabelo aparece">
+        <button type="button" data-show="100" aria-pressed="true">Novo cabelo</button></div>
       ${versions.length > 1 && html`<h2>Escolha a sua preferida</h2><div class="options">${versions.map((v, i) => html`<button type="button" data-version="${i}" aria-pressed="${i === chosen}"><img src="${src(v.image)}" alt=""><span>${v.name}</span></button>`)}</div>`}
       <form id="wish"><label>Quer mudar algo nesse cabelo?<textarea name="request" rows="2" maxlength="300" required placeholder="Ex.: franja mais curta e cor menos laranja">${wish}</textarea></label>
         <button class="secondary">Aplicar mudança</button></form>
@@ -104,7 +111,13 @@ export function mirrorView(view, { back, onBook }) {
       <div class="stack"><button class="primary" id="book">Quero agendar</button><button class="secondary" id="other">Testar outro exemplo</button>
         ${!inApp && html`<a class="secondary" download="meu-novo-cabelo.jpg" href="${src(image)}">Salvar imagem</a>`}
         <button class="link danger" id="erase">Apagar as fotos e a simulação</button></div>`);
-    $('.slider', view).addEventListener('input', (e) => $('.shot', view).style.setProperty('--cut', `${e.target.value}%`));
+    const slider = $('.slider', view);
+    const show = () => {
+      $('.shot', view).style.setProperty('--new', `${slider.value}%`);
+      view.querySelectorAll('[data-show]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.show === slider.value));
+    };
+    slider.addEventListener('input', show);
+    view.querySelectorAll('[data-show]').forEach((b) => b.addEventListener('click', () => { slider.value = b.dataset.show; show(); }));
     $('#wish').request.addEventListener('input', (e) => { wish = e.target.value; });
     view.querySelectorAll('[data-version]').forEach((b) => b.addEventListener('click', () => {
       chosen = Number(b.dataset.version);
@@ -121,12 +134,12 @@ export function mirrorView(view, { back, onBook }) {
           edits++;
           versions.push(...images.map((img, i) => ({ image: img, name: `Ajuste ${edits}${images.length > 1 ? 'ab'[i] : ''}` })));
           chosen = first; wish = '';
-          compare(); window.scrollTo(0, 0);
+          compare();
         }, failed: compare,
       }));
     });
     $('#book').onclick = onBook;
-    const restart = () => { versions = []; edits = 0; wish = ''; setup(); };
+    const restart = () => { versions = []; edits = 0; wish = problem = ''; setup(); };
     $('#other').onclick = () => { discard(); photos.example = null; restart(); };
     $('#erase').onclick = () => { forget(); restart(); toast('Fotos e simulação apagadas.'); };
   }

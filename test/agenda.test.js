@@ -264,6 +264,21 @@ test('espelho na Modal: acorda a GPU uma vez, sem enviar a foto, e avisa se ela 
   for (let i = 0; i < 2; i++) await gpu((await gpu('next')).data.id, { images: [photo] });
   assert.equal((await view(a)).status, 'done');
 
+  // GPU ocupada não é GPU ausente: quem espera na fila não recebe erro, e resultado atrasado ainda vale.
+  const slow = await ask(), taken = (await gpu('next')).data.id;
+  clock += 1000;
+  const queued = await ask();
+  clock += 598_500;
+  assert.equal((await view(queued)).status, 'waiting');
+  assert.equal((await view(queued)).warming, false);
+  clock += 1000; // passou do prazo e voltou para a fila
+  assert.equal((await view(slow)).status, 'waiting');
+  await gpu(taken, { images: [photo] });
+  assert.equal((await view(slow)).status, 'done');
+  await gpu((await gpu('next')).data.id, { images: [photo] });
+  assert.equal((await view(queued)).status, 'done');
+  calls.length = 1;
+
   await ask(); assert.equal(calls.length, 1); // GPU ainda ligada
   await gpu((await gpu('next')).data.id, { images: [photo] });
   clock += 90_000;

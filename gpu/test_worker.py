@@ -46,6 +46,26 @@ class Composicao(unittest.TestCase):
         self.assertGreater(iou, 0.95)
         self.assertLess(np.abs(r[c.erodir(cg == c.CABELO, 6)].mean(0) - [200, 150, 60]).max(), 12)
 
+    def test_olhos_e_sobrancelhas_vem_da_foto_real(self):
+        original, co = cena(120)
+        nova, cg = cena(40, (200, 150, 60))
+        original, nova = original.copy(), nova.copy()
+        # Cabelo cobrindo as laterais: o rosto visível fica estreito, como em uma foto de cabelo solto.
+        lado = np.abs(np.arange(480) - 240) > 55
+        co[:, lado] = np.where(co[:, lado] == c.ROSTO, c.CABELO, co[:, lado])
+        pontos = np.zeros((478, 2), np.float32) + (240, 260)
+        for i, p in {10: (240, 150), 152: (240, 370), 234: (160, 260), 454: (320, 260)}.items():
+            pontos[i] = p
+        for grupo, cx, cy in zip(c.SOBRANCELHAS + c.OLHOS, (205, 275) * 2, (215, 215, 235, 235)):
+            for i, a in zip(grupo, np.linspace(0, 2 * np.pi, len(grupo), endpoint=False)):
+                pontos[i] = cx + 14 * np.cos(a), cy + 4 * np.sin(a)
+        tracos = c.area_dos_tracos(pontos, co.shape)
+        olhos = np.any(tracos[1], axis=0)
+        original[olhos], nova[olhos] = (60, 40, 30), (90, 70, 60)  # a IA redesenhou os olhos
+        r, _ = c.compor(original, nova, co, cg, tracos=tracos)
+        self.assertLess(np.abs(r[c.erodir(olhos, 3)].astype(int) - original[c.erodir(olhos, 3)]).max(), 3)
+        self.assertFalse(tracos[0][:195].any())  # a testa continua livre para a franja nova
+
     def test_aceita_contraste_diferente(self):
         original, co = cena(120)
         nova, cg = cena(40, (200, 150, 60))

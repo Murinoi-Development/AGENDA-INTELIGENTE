@@ -7,6 +7,8 @@ import modal
 
 SEGMENTADOR = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite"
 SOMA = "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0"
+PONTOS = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
+SOMA_PONTOS = "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
 
 GPU = "H200"  # rápida e com folga: o modelo ocupa perto de 60 GB
 
@@ -18,7 +20,8 @@ imagem = (
     .apt_install("curl", "libegl1", "libgles2", "libgl1", "libglib2.0-0")
     .pip_install_from_requirements("requirements.txt")
     .run_commands(f"curl -fsSLo /segmentador.tflite {SEGMENTADOR}", f"echo '{SOMA}  /segmentador.tflite' | sha256sum -c")
-    .env({"HF_HOME": "/modelos", "SEGMENTADOR": "/segmentador.tflite", "PYTHONUNBUFFERED": "1"})
+    .run_commands(f"curl -fsSLo /rosto.task {PONTOS}", f"echo '{SOMA_PONTOS}  /rosto.task' | sha256sum -c")
+    .env({"HF_HOME": "/modelos", "SEGMENTADOR": "/segmentador.tflite", "PONTOS": "/rosto.task", "PYTHONUNBUFFERED": "1"})
     .add_local_python_source("worker", "composicao")
 )
 
