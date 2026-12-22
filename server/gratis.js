@@ -8,7 +8,7 @@ export const FREE_MODELS = Object.keys(FREE);
 export const DAILY = 9000, CLIENTS = 7600; // o final da cota fica guardado para os comandos da profissional
 
 /** Tipos com null confundem modelos abertos: viram campos opcionais, e ia.js completa o que faltar. */
-function plain({ name, description, input_schema: s }) {
+export function plain({ name, description, input_schema: s }) {
   const properties = {}, required = [];
   for (const [k, p] of Object.entries(s.properties)) {
     const optional = Array.isArray(p.type);
@@ -18,7 +18,7 @@ function plain({ name, description, input_schema: s }) {
   return { type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } };
 }
 
-function toChat(system, messages) {
+export function toChat(system, messages) {
   const out = [{ role: 'system', content: system.map((x) => x.text).join('\n') }];
   for (const m of messages) {
     if (m.role === 'system') out.at(-1).content += `\n\n[Situação informada pelo sistema]\n${m.content}`;
@@ -32,7 +32,20 @@ function toChat(system, messages) {
   return out;
 }
 
-const fault = (message, extra) => Object.assign(new Error(message), { headers: {}, ...extra });
+export const fault = (message, extra) => Object.assign(new Error(message), { headers: {}, ...extra });
+
+/** Da resposta no formato aberto para o que ia.js espera. */
+export function fromChat(choice) {
+  const m = choice?.message;
+  if (!m || choice.finish_reason === 'length') throw fault('resposta cortada');
+  const said = String(m.content ?? '').replace(/<think>[^]*?<\/think>/g, '').trim();
+  const calls = (m.tool_calls ?? []).map((c) => {
+    const a = c.function?.arguments;
+    return { type: 'tool_use', id: c.id || crypto.randomUUID(), name: c.function?.name, input: typeof a === 'string' ? JSON.parse(a || '{}') : a ?? {} };
+  });
+  if (!calls.length && (!said || /<\|?\/?(tool|channel|think|arg_)|"(name|arguments)"\s*:/i.test(said))) throw fault('resposta fora do formato');
+  return { stop_reason: calls.length ? 'tool_use' : 'end_turn', usage: {}, content: [...(said ? [{ type: 'text', text: said }] : []), ...calls] };
+}
 
 /** `meter` guarda o uso do dia: used() e add(unidades). */
 export function cloudflare({ account, token, first = FREE_MODELS[0], only = false, fetcher = fetch, timeout = 12_000 }) {
@@ -59,17 +72,10 @@ export function cloudflare({ account, token, first = FREE_MODELS[0], only = fals
       if (/\b3036\b|daily free allocation/i.test(raw)) { meter.add(DAILY); throw fault('cota grátis do dia usada', { status: 429, final: true }); }
       throw fault(`HTTP ${r.status} ${raw.slice(0, 200)}`, { status: r.status, final: r.status === 401 });
     }
-    const d = JSON.parse(raw), choice = d.choices?.[0], m = choice?.message, u = d.usage ?? {};
+    const d = JSON.parse(raw), choice = d.choices?.[0], u = d.usage ?? {};
     const [i, o] = FREE[model];
     // Sem contagem na resposta, estima por cima: melhor parar cedo do que passar da cota.
     meter.add(((u.prompt_tokens ?? JSON.stringify(body).length / 3) * i + (u.completion_tokens ?? 400) * o) / 1e6);
-    if (!m || choice.finish_reason === 'length') throw fault('resposta cortada');
-    const said = String(m.content ?? '').replace(/<think>[^]*?<\/think>/g, '').trim();
-    const calls = (m.tool_calls ?? []).map((c) => {
-      const a = c.function?.arguments;
-      return { type: 'tool_use', id: c.id || crypto.randomUUID(), name: c.function?.name, input: typeof a === 'string' ? JSON.parse(a || '{}') : a ?? {} };
-    });
-    if (!calls.length && (!said || /<\|?\/?(tool|channel|think|arg_)|"(name|arguments)"\s*:/i.test(said))) throw fault('resposta fora do formato');
-    return { stop_reason: calls.length ? 'tool_use' : 'end_turn', usage: {}, content: [...(said ? [{ type: 'text', text: said }] : []), ...calls] };
+    return fromChat(choice);
   }
 }

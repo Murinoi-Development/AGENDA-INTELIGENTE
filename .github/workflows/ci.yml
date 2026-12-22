@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm test
-      - run: pip install --user numpy pillow opencv-python-headless && python3 -m unittest test_worker
+      - run: pip install --user numpy pillow opencv-python-headless httpx httpx2 fastapi && python3 -m unittest test_worker test_voz
         working-directory: gpu
   android:
     needs: testes

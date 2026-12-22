@@ -80,7 +80,7 @@ export function createBrain({ create, model, clock = Date.now, onUsage = () => {
 }
 
 /** Confere e ajusta o que o modelo mandou. Modelos abertos erram o formato mais vezes. */
-export function fit(tools, { name, input }) {
+function fit(tools, { name, input }) {
   const t = tools.find((x) => x.name === name), bad = (m) => { throw Object.assign(new Error(m), { status: 400 }); };
   if (!t) bad('Essa ferramenta não existe.');
   const int = (v) => (typeof v === 'string' && /^-?\d+$/.test(v.trim()) ? Number(v) : v);

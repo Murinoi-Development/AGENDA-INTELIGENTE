@@ -156,14 +156,14 @@ const VIEWS = {
       <section><h2>Atendente virtual</h2>
         <p>Conversa com as clientes no site e no app: marca, troca e cancela horários, informa preços e expediente. Para outras dúvidas, usa só o que você ensinar.</p>
         <p class="hint">${bot.ai ? `Conversa com inteligência artificial ligada. Hoje: ${bot.usage.messages} ${bot.usage.messages === 1 ? 'mensagem' : 'mensagens'}. ${bot.free ? `Cota grátis usada: ${Math.min(100, Math.round(bot.usage.units / bot.quota * 100))}%. Ela se renova às 21h; se acabar, a atendente segue pelas regras fixas, sem cobrança.` : `Gasto estimado neste mês: US$ ${bot.usage.month_usd.toFixed(2).replace('.', ',')}.`}` : 'Respondendo por regras fixas. Com a inteligência artificial ligada no servidor, ela conversa de forma natural e entende comandos livres.'}</p>
-        ${bot.voice && html`<p class="hint">Conversa ao vivo com a sua assistente ligada. Gasto estimado neste mês: US$ ${bot.usage.voice_usd.toFixed(2).replace('.', ',')}.</p>`}
         <form id="bot"><label class="check"><input type="checkbox" name="enabled" ${bot.enabled && 'checked'}><span>Mostrar no agendamento</span></label>
           <label>Nome <input name="name" required maxlength="40" value="${bot.name}"></label>
-          ${bot.ai && num('daily', 'Limite de mensagens com IA por dia', bot.daily, 0, 5000)}${bot.voice && num('voice_max', 'Limite de gasto com conversa ao vivo por mês, em dólares', bot.voice_max, 0, 1000)}<button class="secondary fit">Salvar atendente</button></form>
+          ${bot.ai && num('daily', 'Limite de mensagens com IA por dia', bot.daily, 0, 5000)}<button class="secondary fit">Salvar atendente</button></form>
         ${bot.faq.length > 0 && html`<ul class="rows">${bot.faq.map((f, i) => html`<li><button class="row-main" data-faq="${i}"><b>${f.phrases[0]}</b><span>${f.answer}</span></button></li>`)}</ul>`}
         ${IDEAS.some((x) => !bot.faq.some((f) => f.phrases.some((y) => norm(y) === norm(x[0])))) && html`<p class="hint">Dúvidas comuns para você responder:</p><div class="chips">${IDEAS.map((x, i) => !bot.faq.some((f) => f.phrases.some((y) => norm(y) === norm(x[0]))) && html`<button type="button" class="secondary" data-idea="${i}">${x[0]}</button>`)}</div>`}
         <button class="secondary" data-faq="-1">Nova resposta</button>
-        ${bot.facts.length > 0 && html`<h3>Aprendido por voz</h3><ul class="rows">${bot.facts.map((f, i) => html`<li><div>${f}</div><button class="link danger" data-forget="${i}">Esquecer</button></li>`)}</ul>`}</section>
+        ${bot.facts.length > 0 && html`<h3>Aprendido por voz</h3><ul class="rows">${bot.facts.map((f, i) => html`<li><div>${f}</div><button class="link danger" data-forget="${i}">Esquecer</button></li>`)}</ul>`}
+        ${bot.learned.length > 0 && html`<h3>Comandos que a assistente aprendeu</h3><ul class="rows">${bot.learned.map((l) => html`<li><div><b>“${l.phrase}”</b><br>${l.action}</div><button class="link danger" data-unlearn="${l.id}">Esquecer</button></li>`)}</ul>`}</section>
       <section><h2>Agenda no calendário do celular</h2>
         <p>Assine este endereço no Google Agenda ou no Calendário do iPhone para ver os atendimentos junto com seus compromissos. Quem tiver o link vê os nomes, então não compartilhe.</p>
         <div class="copy"><input readonly id="feed" aria-label="Endereço do calendário" value="${siteUrl(cfg.feed)}"><button class="secondary" id="copy">Copiar</button></div>
@@ -204,9 +204,10 @@ const VIEWS = {
     $('#bot').addEventListener('submit', (e) => {
       e.preventDefault();
       const f = e.target.elements;
-      busy($('button', e.target), async () => { await admin('/attendant', 'PUT', { ...bot, enabled: f.enabled.checked, name: f.name.value, ...(f.daily && { daily: +f.daily.value }), ...(f.voice_max && { voice_max: +f.voice_max.value }) }); toast('Atendente salvo.'); });
+      busy($('button', e.target), async () => { await admin('/attendant', 'PUT', { ...bot, enabled: f.enabled.checked, name: f.name.value, ...(f.daily && { daily: +f.daily.value }) }); toast('Atendente salvo.'); });
     });
     $$('[data-faq]').forEach((b) => { b.onclick = () => faqDialog({ index: +b.dataset.faq }); });
+    $$('[data-unlearn]').forEach((b) => { b.onclick = () => busy(b, async () => { await admin(`/learned/${b.dataset.unlearn}`, 'DELETE'); await refresh(); }); });
     $$('[data-forget]').forEach((b) => { b.onclick = () => busy(b, async () => { await admin('/attendant', 'PUT', { ...bot, facts: bot.facts.filter((_, i) => i !== +b.dataset.forget) }); await refresh(); }); });
     $$('[data-idea]').forEach((b) => { b.onclick = () => faqDialog({ phrases: IDEAS[+b.dataset.idea] }); });
     $('#mirror-key').onclick = (e) => {

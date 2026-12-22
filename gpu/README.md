@@ -92,3 +92,22 @@ Depois, a cliente escolhe uma das opções e pode pedir mudanças por escrito. A
 As fotos são reduzidas no aparelho, perdem localização e outros metadados, e passam só pela memória. São descartadas ao fim da simulação; o resultado some em até 15 minutos ou quando a cliente apaga. Nada vai para banco, backup ou log. Em GPU alugada, as fotos são processadas por esse fornecedor: informe isso na sua política de privacidade.
 
 Testes: `python -m unittest test_worker` (precisa de `numpy`, `pillow` e `opencv-python-headless`; não usa GPU).
+
+## Assistente por voz
+
+É um programa separado do espelho (`voz.py` e `voz_modal.py`), em uma placa pequena (L4, 24 GB). Ligar, no VPS, dentro da pasta da agenda:
+
+```bash
+sudo bash deploy/ligar-voz.sh
+```
+
+O programa monta a imagem na Modal, faz a prova na própria GPU (fala, ouve o que falou, confere que não inventa fala no silêncio e chama uma função) e só publica se passar. Depois disso, as mudanças são testadas e publicadas sozinhas: `journalctl -u agenda-voz`. Para desligar, `sudo bash deploy/ligar-voz.sh desligar`.
+
+| Parte | Programa | Licença |
+| --- | --- | --- |
+| Cérebro | Ollama com Qwen 2.5 7B (`CEREBRO` em `voz_modal.py` troca para `llama3.1:8b`) | MIT e Apache 2.0 |
+| Ouvido | faster-whisper, modelo large-v3-turbo | MIT |
+| Boca | Piper, voz `faber` | GPL 3 e CC0 |
+| Memória | SQLite da agenda, no VPS | domínio público |
+
+O Coqui XTTS ficou de fora porque a licença do modelo de voz não permite uso comercial. Testes: `python -m unittest test_voz` (precisa de `numpy`, `httpx` e `fastapi`; não usa GPU).

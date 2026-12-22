@@ -1,0 +1,168 @@
+"""Assistente por voz na GPU, só com programas abertos: Ollama pensa, faster-whisper ouve e Piper fala.
+
+Nada é gravado: o áudio e os textos passam só pela memória. As ações acontecem na agenda, nunca aqui.
+"""
+import base64
+import io
+import os
+import re
+import subprocess
+import time
+import unicodedata
+import wave
+
+import httpx
+import numpy as np
+
+CEREBRO = os.environ.get("CEREBRO", "qwen2.5:7b")
+OUVIDO = os.environ.get("OUVIDO", "large-v3-turbo")
+BOCA = os.environ.get("BOCA", "/vozes/pt_BR-faber-medium.onnx")
+OLLAMA = "http://127.0.0.1:11434"
+TAXA = 16000
+
+
+def ligar_ollama():
+    ambiente = {"OLLAMA_CONTEXT_LENGTH": "12288", "OLLAMA_KEEP_ALIVE": "-1", "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_FLASH_ATTENTION": "1"}
+    subprocess.Popen(["ollama", "serve"], env={**ambiente, **{k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(240):
+        try:
+            httpx.get(OLLAMA, timeout=2)
+            return
+        except httpx.HTTPError:
+            time.sleep(0.25)
+    raise RuntimeError("O Ollama não abriu.")
+
+
+def ler_wav(dados):
+    """WAV de 16 bits para o formato do Whisper, sem depender de FFmpeg."""
+    with wave.open(io.BytesIO(dados)) as w:
+        if w.getsampwidth() != 2 or not 8000 <= w.getframerate() <= 48000 or w.getnframes() > 40 * w.getframerate():
+            raise ValueError("Áudio inválido.")
+        som = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+        som, taxa = som.reshape(-1, w.getnchannels()).mean(axis=1), w.getframerate()
+    if taxa == TAXA or not len(som):
+        return som
+    return np.interp(np.arange(0, len(som), taxa / TAXA), np.arange(len(som)), som).astype(np.float32)
+
+
+def para_falar(texto):
+    """O Piper lê símbolos ao pé da letra: valores, horas e datas viram fala natural."""
+    t = re.sub(r"https?://\S+", "", texto)
+    t = "".join(c for c in t if unicodedata.category(c) not in ("So", "Cs", "Co") and c not in "*_#`•\u200d\ufe0f")
+
+    def reais(m):
+        inteiro, centavos = m[1].replace(".", ""), int(m[2] or 0)
+        return f"{inteiro} {'real' if inteiro == '1' else 'reais'}" + (f" e {centavos} centavos" if centavos else "")
+
+    def hora(m):
+        h, minuto = int(m[1]), int(m[2] or 0)
+        nome = {0: "meia-noite", 1: "uma hora", 2: "duas horas", 12: "meio-dia", 21: "vinte e uma horas", 22: "vinte e duas horas"}.get(h, f"{h} horas")
+        if not minuto:
+            return nome
+        return f"{re.sub(' horas?$', '', nome)} e {'meia' if minuto == 30 else minuto}"
+
+    t = re.sub(r"R\$\s?(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{2}))?", reais, t)
+    t = re.sub(r"\b([01]?\d|2[0-3])(?::([0-5]\d)|h([0-5]\d)?)\b(?!\w)", lambda m: hora((m[0], m[1], m[2] or m[3])), t)
+    meses = "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split()
+    t = re.sub(r"\b(0?[1-9]|[12]\d|3[01])/(0?[1-9]|1[0-2])(?:/\d{2,4})?\b", lambda m: f"{int(m[1])} de {meses[int(m[2]) - 1]}", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+class Motor:
+    def __init__(self, dispositivo="cuda"):
+        from faster_whisper import WhisperModel
+        from piper import PiperVoice
+
+        ligar_ollama()
+        self.na_placa = dispositivo == "cuda"
+        self.boca = PiperVoice.load(BOCA)
+        self.ouvido = WhisperModel(OUVIDO, device=dispositivo, compute_type="float16" if dispositivo == "cuda" else "int8")
+        # A primeira chamada carrega o modelo na placa; melhor agora do que na primeira pergunta.
+        self.pensar({"messages": [{"role": "user", "content": "Diga oi."}], "max_tokens": 5}, espera=240)
+        self.ouvir(self.falar("Tudo pronto."))
+
+    def pensar(self, corpo, espera=55):
+        r = httpx.post(f"{OLLAMA}/v1/chat/completions", json={**corpo, "model": CEREBRO, "stream": False}, timeout=espera)
+        r.raise_for_status()
+        return r.json()
+
+    def ouvir(self, wav, palavras=""):
+        trechos, _ = self.ouvido.transcribe(ler_wav(wav), language="pt", beam_size=5, vad_filter=True, condition_on_previous_text=False,
+                                            hotwords=palavras[:600] or None)
+        # Em barulho sem fala, o Whisper inventa frases; ele mesmo avisa que não tem certeza.
+        return " ".join(t.text.strip() for t in trechos if t.no_speech_prob < 0.6 or t.avg_logprob > -0.7).strip()
+
+    def falar(self, texto):
+        saida = io.BytesIO()
+        with wave.open(saida, "wb") as w:
+            self.boca.synthesize_wav(para_falar(texto) or "Certo.", w)
+        return saida.getvalue()
+
+
+def criar_api(motor):
+    import threading
+
+    from fastapi import Body, FastAPI, HTTPException
+
+    api, trava = FastAPI(docs_url=None, redoc_url=None, openapi_url=None), threading.Lock()
+
+    @api.post("/pronto")
+    def pronto():
+        return {"ok": True}
+
+    @api.post("/pensar")
+    def pensar(corpo: dict = Body()):
+        permitido = {k: corpo[k] for k in ("messages", "tools", "max_tokens", "temperature") if k in corpo}
+        return motor.pensar(permitido)
+
+    @api.post("/ouvir")
+    def ouvir(audio: str = Body(max_length=4_000_000), palavras: str = Body("", max_length=2000)):
+        try:
+            wav = base64.b64decode(audio, validate=True)
+            with trava:
+                return {"texto": motor.ouvir(wav, palavras)}
+        except (ValueError, EOFError, wave.Error):
+            raise HTTPException(400, "Áudio inválido.") from None
+
+    @api.post("/falar")
+    def falar(texto: str = Body(embed=True, max_length=1500)):
+        return {"audio": base64.b64encode(motor.falar(texto)).decode()}
+
+    return api
+
+
+def provar(motor):
+    """Prova na própria GPU, antes de publicar: fala, ouve o que falou e chama uma função."""
+    relatorio, inicio = [], time.monotonic()
+
+    def conferir(nome, certo, detalhe):
+        nonlocal inicio
+        relatorio.append(f"{'ok   ' if certo else 'FALHA'} {nome} ({time.monotonic() - inicio:.1f} s): {detalhe}")
+        inicio = time.monotonic()
+        if not certo:
+            raise RuntimeError("\n".join(relatorio))
+
+    wav = motor.falar("Quero marcar a avaliação capilar na sexta às 14:00.")
+    conferir("boca", len(wav) > 40_000, f"{len(wav) // 1024} KB de áudio")
+    texto = motor.ouvir(wav)
+    conferir("ouvido", "capilar" in texto.lower() and "sexta" in texto.lower(), texto)
+    conferir("silêncio", not (nada := motor.ouvir(silencio())), nada or "não inventou fala")
+    ferramenta = {"type": "function", "function": {"name": "ver_caixa", "description": "Valores recebidos em um período.", "parameters": {
+        "type": "object", "properties": {"de": {"type": "string", "description": "AAAA-MM-DD"}, "ate": {"type": "string", "description": "AAAA-MM-DD"}}, "required": ["de", "ate"]}}}
+    fala = motor.pensar({"temperature": 0.1, "max_tokens": 200, "tools": [ferramenta], "messages": [
+        {"role": "system", "content": "Você é a assistente de um salão. Hoje é 2027-01-04. Consulte com a ferramenta antes de responder."},
+        {"role": "user", "content": "Quanto eu recebi hoje?"}]})["choices"][0]["message"]
+    chamadas = fala.get("tool_calls") or []
+    conferir("cérebro", bool(chamadas) and "2027-01-04" in chamadas[0]["function"]["arguments"], str(chamadas or fala.get("content"))[:200])
+    if motor.na_placa:
+        uso = httpx.get(f"{OLLAMA}/api/ps").json()["models"][0]
+        conferir("cérebro inteiro na placa", uso["size_vram"] >= uso["size"] * 0.95, f"{uso['size_vram'] / 1e9:.1f} de {uso['size'] / 1e9:.1f} GB")
+    return relatorio
+
+
+def silencio():
+    saida = io.BytesIO()
+    with wave.open(saida, "wb") as w:
+        w.setparams((1, 2, TAXA, 0, "NONE", ""))
+        w.writeframes((np.random.default_rng(1).normal(0, 60, TAXA * 2)).astype(np.int16).tobytes())
+    return saida.getvalue()
