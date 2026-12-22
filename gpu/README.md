@@ -105,4 +105,4 @@ Se a GPU desligar, o espelho some sozinho para as clientes e a agenda segue norm
 
 As fotos são reduzidas no aparelho, perdem localização e outros metadados, e passam só pela memória. São descartadas ao fim da simulação; o resultado some em até 15 minutos ou quando a cliente apaga. Nada vai para banco, backup ou log. Em GPU alugada, as fotos são processadas por esse fornecedor: informe isso na sua política de privacidade.
 
-Testes: `python -m unittest` (precisa de `numpy`, `pillow` e `opencv-python-headless`; não usa GPU).
+Testes: `python -m unittest test_worker` (precisa de `numpy`, `pillow` e `opencv-python-headless`; não usa GPU).
