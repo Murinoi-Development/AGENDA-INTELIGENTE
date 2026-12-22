@@ -16,6 +16,9 @@ services:
       CF_CONTA: ${CF_CONTA:-}
       CF_TOKEN: ${CF_TOKEN:-}
       IA_MODELO: ${IA_MODELO:-}
+      # Conversa por voz ao vivo no painel (opcional): bash deploy/ligar-ia.sh voz
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      VOZ_MODELO: ${VOZ_MODELO:-}
       # Espelho de IA na Modal (opcional): veja gpu/README.md
       MODAL_URL: ${MODAL_URL:-}
       MODAL_KEY: ${MODAL_KEY:-}
