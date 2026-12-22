@@ -31,33 +31,22 @@ Os resultados ficam em `gpu/resultados`. A comparação mostra exemplo, hoje e r
 
 ### Publicar
 
-1. No painel, em **Ajustes > Espelho de IA**, crie a chave da GPU.
-2. No seu computador, dentro desta pasta, entre na sua conta:
+1. No painel, em **Ajustes > Espelho de IA**, crie a chave da GPU e copie.
+2. No Mac, dentro desta pasta, com o endereço da sua agenda:
 
 ```bash
-uvx --python 3.12 modal setup
+bash ligar.sh https://agenda.seudominio.com.br
 ```
 
-3. No site da Modal, em **Secrets**, crie um segredo do tipo Custom chamado `espelho-agenda` com `AGENDA_URL` (`https://agenda.seudominio.com.br`) e `CHAVE_GPU` (a chave do passo 1).
-4. Baixe o modelo uma vez, sem gastar GPU, e publique:
+3. No VPS, dentro da pasta da agenda. Cole o código que o passo anterior copiou:
 
 ```bash
-uvx --python 3.12 modal run modal_app.py::baixar
-```
-```bash
-uvx --python 3.12 modal deploy modal_app.py
+bash deploy/ligar-espelho.sh
 ```
 
-5. Copie o endereço de `acordar` que aparece no final. Nas configurações da Modal, crie um **Proxy Auth Token**.
-6. No VPS, acrescente ao arquivo `.env` da agenda (`sudo nano .env`):
+4. Em **Ajustes > Espelho de IA**, escolha o limite por dia e marque "Mostrar o espelho no agendamento".
 
-```
-MODAL_URL=https://...modal.run
-MODAL_KEY=wk-...
-MODAL_SECRET=ws-...
-```
-
-7. Aplique com `sudo bash deploy/instalar.sh` e marque "Mostrar o espelho" em **Ajustes**.
+As chaves não aparecem na tela nem no histórico do terminal. Para trocar tudo, repita os passos.
 
 Defina também um limite de gasto na sua conta da Modal. Para ver o que aconteceu: `uvx --python 3.12 modal app logs espelho-agenda`.
 
