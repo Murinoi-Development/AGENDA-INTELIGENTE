@@ -47,7 +47,7 @@ git clone https://github.com/Murinoi-Development/AGENDA-INTELIGENTE.git agenda
 cd agenda && sudo bash deploy/instalar.sh
 ```
 
-O instalador pergunta o domínio e o e-mail, liga o HTTPS e mostra a senha do primeiro acesso. Se já houver outro site nas portas 80 ou 443, ele não mexe nele e indica como ligar a agenda.
+O instalador pergunta o domínio e o e-mail, liga o HTTPS e mostra a senha do primeiro acesso. Se já houver outro site, ele não é alterado: com Nginx, o instalador oferece criar só o endereço da agenda e desfaz se algo falhar; com outro servidor web, mostra o que encontrou.
 
 | Tarefa | Comando, dentro da pasta `agenda` |
 | --- | --- |

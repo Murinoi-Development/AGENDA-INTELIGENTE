@@ -27,6 +27,12 @@ fi
 valor() { sed -n "s/^$1=//p" .env; }
 DOMAIN=$(valor DOMAIN); APP_PORT=$(valor APP_PORT); PERFIL=$(valor COMPOSE_PROFILES)
 
+# O domínio precisa apontar para este VPS antes de pedir o certificado.
+if ! getent ahostsv4 "$DOMAIN" >/dev/null; then
+  echo "Atenção: $DOMAIN ainda não existe no DNS. Crie um registro A com o IP deste VPS: $(hostname -I | cut -d' ' -f1)"
+  echo "A agenda será instalada, mas o endereço só abre depois disso."
+fi
+
 docker compose up -d --build --wait
 echo
 docker compose logs --no-log-prefix app | grep -A3 "Primeiro acesso" || true
@@ -34,6 +40,6 @@ if [ -n "$PERFIL" ]; then
   echo "Pronto: https://$DOMAIN  (painel: https://$DOMAIN/admin)"
   echo "Se não abrir, confira se o DNS do domínio aponta para o IP deste VPS e se as portas 80 e 443 estão liberadas no firewall da Hostinger."
 else
-  echo "Este VPS já tem um servidor web nas portas 80/443, e ele não foi alterado."
-  echo "Aponte https://$DOMAIN nele para http://127.0.0.1:$APP_PORT. Modelo para Nginx: deploy/nginx-exemplo.conf"
+  echo "A agenda está ligada na porta interna $APP_PORT. Falta ligar https://$DOMAIN a ela."
+  bash deploy/ligar-nginx.sh "$DOMAIN" "$APP_PORT"
 fi
