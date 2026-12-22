@@ -38,6 +38,7 @@ export function createMirror(clock = Date.now, wake = null) {
   }
   return {
     sweep,
+    busy: () => { sweep(); return [...jobs.values()].filter((j) => j.photos).length; },
     online: () => clock() - seen < ONLINE_MS,
     usedToday: (today) => (day === today ? count : 0),
     full: () => { sweep(); return [...jobs.values()].filter((j) => j.photos).length >= MAX_JOBS; },

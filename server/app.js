@@ -206,7 +206,8 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   });
   const adminRoute = (m, p, h) => route(m, `/api/admin${p}`, h, true);
 
-  route('GET', '/api/health', () => ({ ok: true }));
+  // `version` mostra qual commit está no ar; `busy`, se há simulação em andamento.
+  route('GET', '/api/health', () => ({ ok: true, version: process.env.VERSAO || null, busy: mirror.busy() }));
   const publicInfo = () => ({
     business: setting('business'), today: today(), mirror: mirrorReady(), horizonDays: setting('rules').horizonDays, attendant: attendantName(),
     sizes: setting('pricing').sizes,

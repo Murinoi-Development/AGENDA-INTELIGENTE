@@ -8,6 +8,7 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:?rode deploy/instalar.sh}
       SITE_URL: https://${DOMAIN:?rode deploy/instalar.sh}
       TRUST_PROXY: "1"
+      VERSAO: ${VERSAO:-}
       # Vazio quando a agenda tem um endereço só dela.
       BASE_PATH: ${BASE_PATH:-}
       # Espelho de IA na Modal (opcional): veja gpu/README.md

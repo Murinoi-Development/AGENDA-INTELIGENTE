@@ -63,6 +63,7 @@ situacao() { curl -sk --noproxy '*' -o /dev/null -m 5 -w '%{http_code}' --resolv
 ANTES=""
 if [ -n "$BASE_PATH" ]; then ANTES=$(situacao /); fi
 
+VERSAO=$(git rev-parse --short HEAD 2>/dev/null || true); export VERSAO
 docker compose up -d --build --wait
 echo
 docker compose logs --no-log-prefix app | grep -A3 "Primeiro acesso" || true
