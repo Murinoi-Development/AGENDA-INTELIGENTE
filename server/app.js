@@ -229,17 +229,21 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   }));
   setInterval(mirror.sweep, 60_000).unref();
   const mirrorReady = () => { const m = setting('mirror'); return m.enabled && !!m.key && (!!modal || mirror.online()); };
-  const PHOTO = { maxBody: 6_000_000 };
+  const PHOTO = { maxBody: 9_000_000 };
   const jpeg = (v) => (typeof v === 'string' && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(v) ? v : fail(400, 'Envie uma foto em JPEG.'));
 
   route('POST', '/api/mirror', ({ body, ip }) => {
     if (!mirrorReady()) fail(503, 'O espelho está descansando agora. Tente mais tarde.');
-    limit(ip, 'mirror', 15, 36e5);
+    limit(ip, 'mirror', 30, 36e5);
     if (body.consent !== true) fail(400, 'É preciso autorizar o uso das fotos.');
-    const current = jpeg(body.current), example = jpeg(body.example);
+    // Com `result`, é um ajuste por texto sobre a opção escolhida; sem ele, uma simulação nova.
+    const request = body.result === undefined ? '' : text(body.request, 300);
+    if (body.result !== undefined && request.length < 3) fail(400, 'Escreva o que você quer mudar no cabelo.');
+    const photos = body.result === undefined ? { current: jpeg(body.current), example: jpeg(body.example) }
+      : { current: jpeg(body.current), result: jpeg(body.result), request };
     if (mirror.usedToday(today()) >= setting('mirror').daily) fail(429, 'As simulações de hoje acabaram. Volte amanhã.');
     if (mirror.full()) fail(503, 'Muita gente no espelho agora. Tente em um minuto.');
-    return { id: mirror.add(current, example, today()) };
+    return { id: mirror.add(photos, today()) };
   }, false, PHOTO);
   route('GET', '/api/mirror/:id', ({ params }) => mirror.view(params.id) ?? fail(404, 'Essa simulação já foi apagada.'));
   route('DELETE', '/api/mirror/:id', ({ params }) => { mirror.remove(params.id); return { ok: true }; });
@@ -247,7 +251,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   // A GPU busca os pedidos aqui; ela nunca precisa ficar exposta na internet.
   route('POST', '/api/worker/next', () => (setting('mirror').enabled ? mirror.take() : {}), false, { worker: true });
   route('POST', '/api/worker/:id', ({ params, body }) => {
-    mirror.finish(params.id, body.image ? { image: jpeg(body.image) } : { error: text(body.error, 200) || 'Não deu para simular com essa foto.' });
+    mirror.finish(params.id, Array.isArray(body.images) && body.images.length ? { images: body.images.slice(0, 3).map(jpeg) } : { error: text(body.error, 200) || 'Não deu para simular com essa foto.' });
     return { ok: true };
   }, false, { worker: true, ...PHOTO });
 

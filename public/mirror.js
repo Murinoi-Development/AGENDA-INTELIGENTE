@@ -32,6 +32,7 @@ const SLOTS = [
 export function mirrorView(view, { back, onBook }) {
   const mine = ++run;
   const active = () => mine === run;
+  let versions = [], chosen = 0, edits = 0, wish = ''; // opções e ajustes, só na memória desta tela
 
   function setup() {
     render(view, html`${back}<h1>Veja o cabelo dos sonhos em você</h1>
@@ -56,48 +57,78 @@ export function mirrorView(view, { back, onBook }) {
     }));
     $('#look').addEventListener('submit', (e) => {
       e.preventDefault();
-      busy($('button.primary', e.target), async () => {
-        discard();
-        const { id } = await api('/mirror', { method: 'POST', body: { ...photos, consent: true } });
-        if (!active()) { api(`/mirror/${id}`, { method: 'DELETE' }).catch(() => {}); return; }
-        job = id;
-        await wait(id);
-      });
+      busy($('button.primary', e.target), () => ask({ ...photos }, {
+        title: 'Criando seu novo cabelo', image: photos.current, text: 'Criando várias versões para escolher as mais parecidas com o seu exemplo. Leva alguns minutos.',
+        done: (images) => { versions = images.map((image, i) => ({ image, name: `Opção ${i + 1}` })); chosen = 0; wish = ''; compare(); }, failed: setup,
+      }));
     });
   }
 
-  async function wait(id) {
-    render(view, html`<h1>Criando seu novo cabelo</h1><figure class="shot working"><img src="${src(photos.current)}" alt=""></figure><p id="state" role="status">Só um instante.</p>`);
-    for (let failures = 0; active();) {
+  /** Envia o pedido e acompanha até o fim. O servidor esquece as fotos assim que a tela recebe o resultado. */
+  async function ask(body, { title, image, text, done, failed }) {
+    discard();
+    const { id } = await api('/mirror', { method: 'POST', body: { ...body, consent: true } });
+    if (!active()) { api(`/mirror/${id}`, { method: 'DELETE' }).catch(() => {}); return; }
+    job = id;
+    render(view, html`<h1>${title}</h1><figure class="shot working"><img src="${src(image)}" alt=""></figure><p id="state" role="status">Só um instante.</p>
+      ${versions.length > 0 && html`<button class="secondary" id="cancel">Cancelar e voltar</button>`}`);
+    $('#cancel')?.addEventListener('click', () => { discard(); failed(); });
+    const current = () => active() && job === id;
+    for (let failures = 0; current();) {
       await new Promise((r) => setTimeout(r, 1500));
-      if (!active()) return;
+      if (!current()) return;
       let r;
       try { r = await api(`/mirror/${id}`); failures = 0; } catch (e) {
         if (e.status === 0 && ++failures < 5) continue;
         r = { status: 'failed', error: e.message };
       }
-      if (!active()) return;
-      if (r.status === 'done') { compare(r); return; }
-      if (r.status === 'failed') { discard(); setup(); toast(r.error, true); return; }
-      const text = r.status === 'running' ? 'Criando várias versões para escolher a mais parecida com o seu exemplo. Leva alguns minutos.'
+      if (!current()) return;
+      if (r.status === 'done') { discard(); done(r.images); return; }
+      if (r.status === 'failed') { discard(); failed(); toast(r.error, true); return; }
+      const state = r.status === 'running' ? text
         : r.warming ? 'Ligando o espelho. A primeira simulação pode levar alguns minutos.'
           : r.ahead ? `Há ${r.ahead} na sua frente.` : 'Só um instante.';
-      if ($('#state').textContent !== text) $('#state').textContent = text;
+      if ($('#state').textContent !== state) $('#state').textContent = state;
     }
   }
 
-  function compare(r) {
+  function compare() {
+    const { image } = versions[chosen];
     render(view, html`<h1>Olha você!</h1>
-      <figure class="shot compare" style="--cut:50%"><img src="${src(photos.current)}" alt="Seu cabelo hoje"><img class="after" src="${src(r.image)}" alt="Simulação do novo cabelo"><figcaption>Simulação por IA</figcaption></figure>
+      <figure class="shot compare" style="--cut:50%"><img src="${src(photos.current)}" alt="Seu cabelo hoje"><img class="after" src="${src(image)}" alt="Simulação do novo cabelo"><figcaption>Simulação por IA</figcaption></figure>
       <input class="slider" type="range" min="0" max="100" value="50" aria-label="Comparar hoje e simulação">
+      ${versions.length > 1 && html`<h2>Escolha a sua preferida</h2><div class="options">${versions.map((v, i) => html`<button type="button" data-version="${i}" aria-pressed="${i === chosen}"><img src="${src(v.image)}" alt=""><span>${v.name}</span></button>`)}</div>`}
+      <form id="wish"><label>Quer mudar algo nesse cabelo?<textarea name="request" rows="2" maxlength="300" required placeholder="Ex.: franja mais curta e cor menos laranja">${wish}</textarea></label>
+        <button class="secondary">Aplicar mudança</button></form>
       <div class="ref"><img class="mini" src="${src(photos.example)}" alt="Foto de exemplo"><p>Seu exemplo. O resultado real depende do seu fio, do histórico de química e da avaliação profissional.</p></div>
       <div class="stack"><button class="primary" id="book">Quero agendar</button><button class="secondary" id="other">Testar outro exemplo</button>
-        ${!inApp && html`<a class="secondary" download="meu-novo-cabelo.jpg" href="${src(r.image)}">Salvar imagem</a>`}
+        ${!inApp && html`<a class="secondary" download="meu-novo-cabelo.jpg" href="${src(image)}">Salvar imagem</a>`}
         <button class="link danger" id="erase">Apagar as fotos e a simulação</button></div>`);
     $('.slider', view).addEventListener('input', (e) => $('.shot', view).style.setProperty('--cut', `${e.target.value}%`));
+    $('#wish').request.addEventListener('input', (e) => { wish = e.target.value; });
+    view.querySelectorAll('[data-version]').forEach((b) => b.addEventListener('click', () => {
+      chosen = Number(b.dataset.version);
+      compare();
+      $(`[data-version="${chosen}"]`, view).focus();
+    }));
+    $('#wish').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const request = wish.trim();
+      busy($('button', e.target), () => ask({ current: photos.current, result: image, request }, {
+        title: 'Ajustando seu cabelo', image, text: `Aplicando: ${request}`,
+        done: (images) => {
+          const first = versions.length;
+          edits++;
+          versions.push(...images.map((img, i) => ({ image: img, name: `Ajuste ${edits}${images.length > 1 ? 'ab'[i] : ''}` })));
+          chosen = first; wish = '';
+          compare(); window.scrollTo(0, 0);
+        }, failed: compare,
+      }));
+    });
     $('#book').onclick = onBook;
-    $('#other').onclick = () => { discard(); photos.example = null; setup(); };
-    $('#erase').onclick = () => { forget(); setup(); toast('Fotos e simulação apagadas.'); };
+    const restart = () => { versions = []; edits = 0; wish = ''; setup(); };
+    $('#other').onclick = () => { discard(); photos.example = null; restart(); };
+    $('#erase').onclick = () => { forget(); restart(); toast('Fotos e simulação apagadas.'); };
   }
   setup();
 }

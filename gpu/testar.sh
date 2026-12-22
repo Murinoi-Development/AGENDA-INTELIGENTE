@@ -11,5 +11,5 @@ atual=$(escolher "2 de 2: foto da pessoa HOJE, de frente")
 # Converte HEIC do iPhone; os originais não são alterados.
 sips -s format jpeg "$atual" --out "$tmp/atual.jpg" >/dev/null
 sips -s format jpeg "$exemplo" --out "$tmp/exemplo.jpg" >/dev/null
-uvx --python 3.12 modal run testar_modal.py --exemplo "$tmp/exemplo.jpg" --atual "$tmp/atual.jpg"
+uvx --python 3.12 modal run testar_modal.py::main --exemplo "$tmp/exemplo.jpg" --atual "$tmp/atual.jpg"
 open resultados 2>/dev/null || true

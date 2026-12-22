@@ -201,7 +201,7 @@ test('espelho: só aparece com GPU ativa, guarda pouco e apaga a foto', async (t
   assert.equal((await call('POST', '/api/worker/next', {})).status, 401);
   const { key } = (await admin('POST', '/mirror/key', {})).data;
   const gpu = (path, body = {}) => call('POST', `/api/worker/${path}`, body, { authorization: `Bearer ${key}` });
-  await admin('PUT', '/mirror', { enabled: true, daily: 3 });
+  await admin('PUT', '/mirror', { enabled: true, daily: 4 });
   assert.equal(await ready(), false);
   await gpu('next');
   assert.equal(await ready(), true);
@@ -214,10 +214,17 @@ test('espelho: só aparece com GPU ativa, guarda pouco e apaga a foto', async (t
   assert.equal(job.id, id);
   assert.deepEqual([job.current, job.example], [photo, photo]);
   assert.deepEqual((await gpu('next')).data, {});
-  await gpu(id, { image: photo });
-  assert.equal((await call('GET', `/api/mirror/${id}`)).data.image, photo);
+  await gpu(id, { images: [photo] });
+  assert.deepEqual((await call('GET', `/api/mirror/${id}`)).data.images, [photo]);
   assert.equal((await call('DELETE', `/api/mirror/${id}`)).status, 200);
   assert.equal((await call('GET', `/api/mirror/${id}`)).status, 404);
+
+  // Ajuste por texto sobre a opção escolhida.
+  for (const bad of [{ request: ' ' }, { request: 'mais curto', result: 'x' }]) assert.equal((await ask({ example: undefined, result: photo, ...bad })).status, 400);
+  const edit = (await ask({ example: undefined, result: photo, request: 'franja mais curta' })).data.id;
+  assert.deepEqual((await gpu('next')).data, { id: edit, current: photo, result: photo, request: 'franja mais curta' });
+  await gpu(edit, { error: 'Só dá para mudar o cabelo.' });
+  assert.equal((await call('GET', `/api/mirror/${edit}`)).data.error, 'Só dá para mudar o cabelo.');
 
   // GPU que trava: o pedido volta para a fila e depois expira.
   const second = (await ask()).data.id;
@@ -251,11 +258,11 @@ test('espelho na Modal: acorda a GPU uma vez, sem enviar a foto, e avisa se ela 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body, undefined);
   assert.equal(calls[0].headers['Modal-Key'], 'wk');
-  for (let i = 0; i < 2; i++) await gpu((await gpu('next')).data.id, { image: photo });
+  for (let i = 0; i < 2; i++) await gpu((await gpu('next')).data.id, { images: [photo] });
   assert.equal((await view(a)).status, 'done');
 
   await ask(); assert.equal(calls.length, 1); // GPU ainda ligada
-  await gpu((await gpu('next')).data.id, { image: photo });
+  await gpu((await gpu('next')).data.id, { images: [photo] });
   clock += 90_000;
   const lost = await ask(); assert.equal(calls.length, 2); // já tinha desligado
   clock += 601_000;

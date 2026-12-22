@@ -83,7 +83,7 @@ def simular(atual, exemplo):
     avisos = [f"Leitura do exemplo: {caso.descricao or 'sem descrição'}", f"Comprimento medido no exemplo: {caso.fim_ref}",
               f"Cabelo atual retirado: {'sim' if caso.sem_cabelo else 'não'}"]
     try:
-        final, relatorio = caso.criar()
+        opcoes, relatorio = caso.criar()
     except worker.FotoInadequada as e:
         return {}, avisos + [str(e)], tempos
     marcar("criar")
@@ -94,17 +94,28 @@ def simular(atual, exemplo):
         return saida.getvalue()
 
     return {
-        "resultado": final,
-        "comparacao": lado_a_lado(exemplo, atual, final),
+        "hoje": atual,
+        **{f"opcao-{i}": o for i, o in enumerate(opcoes, 1)},
+        "comparacao": lado_a_lado(exemplo, atual, *opcoes),
         "etapas-corte": lado_a_lado(partida.getvalue(), *(jpg(c[1]) for c in caso.cortes)),
         **({"etapas-cor": lado_a_lado(*(jpg(c) for c in caso.cores_criadas))} if caso.cores_criadas else {}),
     }, avisos + relatorio, tempos
 
 
-@app.local_entrypoint()
-def main(exemplo: str, atual: str):
+@app.function(image=imagem, gpu=GPU, volumes={"/modelos": modelos}, timeout=2400, scaledown_window=2, max_containers=1)
+def ajustar(atual, escolhida, pedido):
+    import worker
+
+    try:
+        caso = worker.Ajuste(atual, escolhida, pedido, worker.abrir_segmentador(), worker.Motor())
+        return caso.criar(), f"Entendi: {caso.instrucao}"
+    except worker.FotoInadequada as e:
+        return [], str(e)
+
+
+def ler(*caminhos):
     fotos = []
-    for caminho in (exemplo, atual):
+    for caminho in caminhos:
         arquivo = Path(caminho).expanduser()
         if not arquivo.is_file():
             raise SystemExit(f"Foto não encontrada: {arquivo}")
@@ -112,6 +123,29 @@ def main(exemplo: str, atual: str):
         if not dados.startswith((b"\xff\xd8\xff", b"\x89PNG")):
             raise SystemExit(f"Use JPG ou PNG: {arquivo.name}")
         fotos.append(dados)
+    return fotos
+
+
+@app.local_entrypoint()
+def mudar(escolhida: str, pedido: str):
+    """Aplica uma mudança escrita sobre uma das opções da pasta resultados."""
+    pasta = Path(escolhida).expanduser().resolve().parent
+    marca = Path(escolhida).name.split("-")[0]
+    if "-opcao-" not in Path(escolhida).name:
+        raise SystemExit("Escolha um arquivo com 'opcao' no nome.")
+    fotos = ler(str(pasta / f"{marca}-hoje.jpg"), escolhida)
+    novas, aviso = ajustar.remote(*fotos, pedido)
+    print(aviso)
+    # Também são opções: dá para ajustar de novo a partir delas.
+    for i, dados in enumerate(novas, 1):
+        nome = f"{marca}-opcao-{time.strftime('%H%M%S')}-{i}.jpg"
+        (pasta / nome).write_bytes(dados)
+        print(f"Criada: {nome}")
+
+
+@app.local_entrypoint()
+def main(exemplo: str, atual: str):
+    fotos = ler(exemplo, atual)
     print("Conferindo os modelos. Na primeira vez são dezenas de GB e demora.")
     baixar.remote()
     print("Ligando a GPU e criando as versões.")
@@ -125,4 +159,4 @@ def main(exemplo: str, atual: str):
     print(f"Segundos por etapa: {tempos}")
     if imagens:
         (pasta / f"{marca}-relatorio.txt").write_text("\n".join([*avisos, str(tempos)]), encoding="utf-8")
-        print(f"Imagens em {pasta}. Na comparação: exemplo, hoje, resultado.")
+        print(f"Imagens em {pasta}. Na comparação: exemplo, hoje e as opções.")

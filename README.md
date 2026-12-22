@@ -21,7 +21,7 @@ Na primeira execução, o terminal mostra o e-mail e a senha do painel. Para def
 - **Sugere horários** que encostam em outros atendimentos e evitam buracos inúteis.
 - **Impede horário duplo**, mesmo com dois pedidos ao mesmo tempo.
 - **Radar:** pedidos a confirmar, clientes na época de voltar e lista de espera. Ao cancelar, mostra quem combina com a vaga.
-- **Espelho de IA:** a cliente mostra um exemplo, envia a foto de hoje e vê aquele cabelo nela antes de agendar. Exige uma máquina com GPU; veja [gpu/README.md](gpu/README.md).
+- **Espelho de IA:** a cliente mostra um exemplo, envia a foto de hoje e vê aquele cabelo nela antes de agendar. Ela escolhe entre as opções e pede ajustes por escrito, como "franja mais curta". Exige uma máquina com GPU; veja [gpu/README.md](gpu/README.md).
 - **WhatsApp:** abre a conversa com a mensagem pronta. O envio é feito por você, sem custo de API.
 - **Calendário:** link para assinar a agenda no Google Agenda ou no iPhone.
 

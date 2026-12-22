@@ -41,11 +41,11 @@ export function createMirror(clock = Date.now, wake = null) {
     online: () => clock() - seen < ONLINE_MS,
     usedToday: (today) => (day === today ? count : 0),
     full: () => { sweep(); return [...jobs.values()].filter((j) => j.photos).length >= MAX_JOBS; },
-    add(current, example, today) {
+    add(photos, today) {
       if (day !== today) { day = today; count = 0; }
       count++;
       const id = randomBytes(24).toString('base64url');
-      jobs.set(id, { photos: { current, example }, status: 'waiting', tries: 0, created: clock() });
+      jobs.set(id, { photos, status: 'waiting', tries: 0, created: clock() });
       call();
       return id;
     },
@@ -54,7 +54,7 @@ export function createMirror(clock = Date.now, wake = null) {
       const j = jobs.get(id);
       if (!j) return null;
       const ahead = j.status === 'waiting' ? [...jobs.values()].filter((o) => o.photos && o.created < j.created).length : 0;
-      return { status: j.status, ahead, warming: j.status === 'waiting' && clock() - seen > ONLINE_MS, image: j.image, error: j.error };
+      return { status: j.status, ahead, warming: j.status === 'waiting' && clock() - seen > ONLINE_MS, images: j.images, error: j.error };
     },
     remove: (id) => jobs.delete(id),
     take() {
@@ -65,12 +65,12 @@ export function createMirror(clock = Date.now, wake = null) {
       }
       return {};
     },
-    finish(id, { image, error }) {
+    finish(id, { images, error }) {
       seen = clock();
       const j = jobs.get(id);
       if (!j || j.status !== 'running') return; // apagado pela cliente ou expirado
-      // As duas fotos são descartadas assim que a simulação termina.
-      Object.assign(j, image ? { status: 'done', image } : { status: 'failed', error }, { photos: null });
+      // As fotos enviadas são descartadas assim que a simulação termina.
+      Object.assign(j, images ? { status: 'done', images } : { status: 'failed', error }, { photos: null });
     },
   };
 }
