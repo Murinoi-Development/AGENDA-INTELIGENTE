@@ -8,3 +8,4 @@ __pycache__/
 *.tflite
 gpu/resultados/
 .env.*
+.gpu/

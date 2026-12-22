@@ -228,6 +228,40 @@ def _cabeca(classes):
     return (x0 + x1) / 2, queixo, x1 - x0
 
 
+def medida_do_rosto(classes, tracos=None):
+    """Centro, queixo e largura do rosto. Pelos traços, quando há: cabelo sobre as laterais estreita a pele visível."""
+    if tracos is not None and tracos[0].any():
+        x0, _, x1, queixo = limites(tracos[0])
+        return (x0 + x1) / 2, queixo, x1 - x0
+    return _cabeca(classes)
+
+
+def area_do_corte(cabelo_ref, classes_ref, classes, tracos_ref=None, tracos=None, folga=0.15):
+    """Onde o corte do exemplo cai na cabeça da cliente: só ali a IA desenha, e assim o comprimento vem do exemplo."""
+    dois = tracos_ref is not None and tracos is not None  # a mesma régua nas duas fotos
+    ref, dela = medida_do_rosto(classes_ref, tracos_ref if dois else None), medida_do_rosto(classes, tracos if dois else None)
+    pele = tracos[0] if tracos is not None else erodir(classes == ROSTO, 4) & ~acima_dos_olhos(classes, 0.9)
+    if ref is None or dela is None:  # exemplo sem rosto: não há como medir, vale tudo menos o rosto
+        return ~pele
+    y, x = np.mgrid[:classes.shape[0], :classes.shape[1]].astype(np.float32)
+    k = ref[2] / dela[2]
+    # A borda se repete: cabelo cortado pelo enquadramento do exemplo continua até o fim da foto.
+    levado = cv2.remap(cabelo_ref.astype(np.float32), ((x - dela[0]) * k + ref[0]).astype(np.float32), ((y - dela[1]) * k + ref[1]).astype(np.float32),
+                       cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) > 0.5
+    return (dilatar(levado, max(4, round(folga * dela[2]))) & ~pele) | levado
+
+
+def crescer(cabelo, classes, folga, abaixo=0):
+    """Aumenta a máscara do cabelo em frações da largura do rosto; `abaixo` estende só para baixo."""
+    cabeca = _cabeca(classes)
+    largura = cabeca[2] if cabeca else classes.shape[1] / 3
+    area = dilatar(cabelo, max(3, round(folga * largura)))
+    if abaixo:
+        n = max(1, round(abaixo * largura))
+        area |= cv2.dilate(area.astype(np.uint8), np.ones((n, 1), np.uint8), anchor=(0, n - 1)) > 0
+    return area
+
+
 def _suave(valores, cabelo, fator=25):
     """Média local dentro do cabelo, sem os fios e sem misturar pele ou fundo."""
     m = cabelo.astype(np.float32)

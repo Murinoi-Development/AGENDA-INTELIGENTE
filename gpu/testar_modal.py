@@ -10,13 +10,13 @@ from pathlib import Path
 
 import modal
 
-from modal_app import GPU, imagem, modelos
+from modal_app import GPU, imagem, licenca, modelos
 
 app = modal.App("espelho-teste")
 imagem = imagem.add_local_python_source("modal_app")
 
 
-@app.function(image=imagem, volumes={"/modelos": modelos}, timeout=7200)
+@app.function(image=imagem, volumes={"/modelos": modelos}, secrets=[licenca], timeout=7200)
 def baixar():
     import worker
 
@@ -109,7 +109,7 @@ def ajustar(atual, escolhida, pedido):
     try:
         caso = worker.Ajuste(atual, escolhida, pedido, worker.abrir_segmentador(), worker.Motor())
         novas = caso.criar()
-        return novas, "\n".join([f"Entendi: {caso.instrucao}", *caso.recusas])
+        return novas, "\n".join([f"Entendi: {' - '.join(caso.instrucao)}", *caso.recusas])
     except worker.FotoInadequada as e:
         return [], str(e)
 

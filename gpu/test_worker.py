@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 import composicao as c
+import fill
 import worker
 
 
@@ -115,6 +116,25 @@ class Composicao(unittest.TestCase):
         mapa = c.MapaCor(ref, cabelo, np.where(cabelo, c.CABELO, c.FUNDO))
         self.assertLess(mapa.distancia(mapa.colorir(rgb, cabelo, classes), cabelo, classes), 5)
 
+    def test_area_do_corte_segue_o_exemplo(self):
+        _, longa = cena(120)
+        _, curta = cena(-40)
+        area = c.area_do_corte(curta == c.CABELO, curta, longa)
+        self.assertTrue(area[(curta == c.CABELO) & ~c.dilatar(curta == c.ROSTO, 3)].all())
+        self.assertFalse(area[400:].any())  # corte curto não deixa a IA desenhar cabelo no ombro
+        self.assertFalse(area[300, 240])
+        dela = cv2.warpAffine(longa, np.float32([[0.5, 0, 60], [0, 0.5, 100]]), (480, 640), flags=cv2.INTER_NEAREST)
+        menor = c.area_do_corte(curta == c.CABELO, curta, dela)  # rosto com metade do tamanho
+        self.assertAlmostEqual(menor.sum() / area.sum(), 0.25, delta=0.05)
+        self.assertTrue(c.area_do_corte(curta == c.CABELO, np.where(curta == c.ROSTO, c.FUNDO, curta), longa)[600].all())
+
+    def test_exemplo_vai_ao_lado_e_so_a_cliente_e_redesenhada(self):
+        foto, area = Image.new("RGB", (96, 128), (10, 20, 30)), np.ones((128, 96), bool)
+        tela, mascara = fill.lado_a_lado(Image.new("RGB", (50, 200), (200, 0, 0)), foto, area)
+        self.assertEqual((tela.size, tela.getpixel((48, 64)), tela.getpixel((100, 5))), ((192, 128), (200, 0, 0), (10, 20, 30)))
+        self.assertFalse(mascara[:, :96].any())
+        self.assertTrue(mascara[:, 96:].all())
+
     def test_brinco_nao_e_cabelo(self):
         _, classes = cena(-40)
         cabelo = classes == c.CABELO
@@ -153,19 +173,21 @@ class Fluxo(unittest.TestCase):
     def test_retira_o_cabelo_e_escolhe_a_versao_mais_parecida(self):
         chamadas = []
 
-        def gerar(imagens, instrucao, semente, modo):
-            chamadas.append((len(imagens), semente, modo))
-            cliente = imagens[0]
-            if "Remove all the hair" in instrucao:  # a primeira tentativa não tira nada
-                return cliente if semente == 0 else Image.fromarray(cena(-120, (90, 120, 150))[0]).resize(cliente.size)
-            if "painted in as a guide" in instrucao:  # acabamento: recebe o corte já pintado
-                self.assertIn("golden", instrucao)
-                return cliente if semente else Image.fromarray(cena(40, (150, 60, 30))[0]).resize(cliente.size)
-            self.assertIn("Short copper hair.", instrucao)
-            self.assertIn("hair was removed", instrucao)
+        def gerar(foto, area, texto, semente, referencia=None, estilo=None, forca=1.0):
+            etapa = "retirar" if "bald" in texto else "corte" if referencia else "cor"
+            chamadas.append((etapa, semente, estilo is not None, forca))
+            self.assertEqual(area.shape, (foto.height, foto.width))
+            h, w = area.shape
+            self.assertFalse(area[int(h * .5), w // 2])  # o meio do rosto nunca é redesenhado
+            if etapa == "retirar":  # a primeira tentativa não tira nada
+                return foto if semente == 0 else Image.fromarray(cena(-120, (90, 120, 150))[0]).resize(foto.size)
+            if etapa == "cor":  # recebe o corte já pintado
+                self.assertIn("golden", texto)
+                return foto if semente else Image.fromarray(cena(40, (150, 60, 30))[0]).resize(foto.size)
+            self.assertIn("Short copper hair.", texto)
             if semente == 0:
-                return Image.new("RGB", cliente.size)  # versão estragada
-            return Image.fromarray(cena(40, (150, 60, 30))[0]).resize(cliente.size)
+                return Image.new("RGB", foto.size)  # versão estragada
+            return Image.fromarray(cena(40, (150, 60, 30))[0]).resize(foto.size)
 
         def segmentar(rgb):
             h, w = rgb.shape[:2]
@@ -180,9 +202,9 @@ class Fluxo(unittest.TestCase):
             self.assertTrue(caso.sem_cabelo)
             opcoes, _ = caso.criar(versoes=2)
         saida = opcoes[0]
-        self.assertEqual(chamadas, [(1, 0, "rapido"), (1, 1, "rapido"), (2, 0, "qualidade"), (2, 0, "rapido"), (2, 1, "rapido"),
-                                    (2, 2, "rapido"), (1, 0, "qualidade"), (1, 1, "qualidade")])
-        self.assertEqual((len(caso.cortes), len(caso.recusas)), (2, 2))
+        self.assertEqual(chamadas, [("retirar", 0, False, 1.0), ("retirar", 1, False, 1.0), ("corte", 0, True, 1.0), ("corte", 1, False, 1.0),
+                                    ("corte", 2, True, 1.0), ("corte", 3, False, 1.0), ("cor", 0, False, 0.5), ("cor", 1, False, 0.5)])
+        self.assertEqual((len(caso.cortes), len(caso.recusas)), (3, 1))
         r = np.asarray(Image.open(io.BytesIO(saida)))
         self.assertEqual(r.shape, self.atual.shape)
         self.assertGreater(r[95:105, 155:165, 0].mean(), 140)  # clareou: antes era 40
@@ -193,20 +215,25 @@ class Fluxo(unittest.TestCase):
         escolhida = cena(40, (150, 60, 30))[0]
         pedidos = []
 
-        def gerar(imagens, instrucao, semente, modo):
-            pedidos.append(instrucao)
-            return imagens[0] if len(pedidos) == 1 else Image.fromarray(self.exemplo).resize(imagens[0].size)  # a 1ª não muda nada
+        def gerar(foto, area, texto, semente, referencia=None, forca=1.0):
+            pedidos.append((texto, referencia is not None, forca, area.sum()))
+            return foto if len(pedidos) == 1 else Image.fromarray(self.exemplo).resize(foto.size)  # a 1ª não muda nada
 
         motor = self.motor(gerar)
-        motor.interpretar = lambda _, pedido: "Make the hair honey blonde." if pedido == "mais loiro" else ""
+        respostas = {"mais loiro": ("COLOR", "Honey blonde bob."), "mais curto": ("CUT", "Short bob."), "mais longo": ("LONGER", "Long hair.")}
+        motor.interpretar = lambda _, pedido: respostas.get(pedido)
         with mock.patch.object(worker, "recorte_cabeca", lambda cl: (0, 0, cl.shape[1], cl.shape[0])):
             novas = worker.Ajuste(jpg(self.atual), jpg(escolhida), "mais loiro", self.segmentar, motor).criar()
+            for pedido in ("mais curto", "mais longo"):
+                worker.Ajuste(jpg(self.atual), jpg(escolhida), pedido, self.segmentar, motor).criar(versoes=1)
             with self.assertRaisesRegex(worker.FotoInadequada, "Não entendi"):
                 worker.Ajuste(jpg(self.atual), jpg(escolhida), "troque a roupa", self.segmentar, motor)
             with self.assertRaisesRegex(worker.FotoInadequada, "corresponde"):
                 worker.Ajuste(jpg(self.atual), jpg(escolhida[:-8]), "mais loiro", self.segmentar, motor)
-        self.assertEqual((len(novas), len(pedidos)), (2, 3))
-        self.assertIn("Make the hair honey blonde.", pedidos[0])
+        self.assertEqual((len(novas), len(pedidos)), (2, 5))
+        self.assertIn("Honey blonde bob.", pedidos[0][0])
+        self.assertEqual([p[1:3] for p in pedidos[2:]], [(False, 0.85), (True, 1.0), (True, 1.0)])
+        self.assertGreater(pedidos[4][3], pedidos[3][3])  # para alongar, a área desce
         r = np.asarray(Image.open(io.BytesIO(novas[0])))
         self.assertGreater(r[95:105, 155:165, 0].mean(), 170)
         base = np.asarray(Image.open(io.BytesIO(jpg(self.atual))))
@@ -214,7 +241,7 @@ class Fluxo(unittest.TestCase):
 
     def test_interpreta_so_pedidos_de_cabelo(self):
         motor, visto = worker.Motor.__new__(worker.Motor), []
-        for resposta, esperado in (("HAIR: Shorten the fringe by two centimeters.", "Shorten the fringe by two centimeters."), ("NO", ""), ("Claro!", "")):
+        for resposta, esperado in (("CUT: Bob with a shorter fringe.", ("CUT", "Bob with a shorter fringe.")), ("NO", None), ("Claro!", None)):
             motor._perguntar = lambda _, pergunta, __, r=resposta: visto.append(pergunta) or r
             self.assertEqual(motor.interpretar(None, "franja <|im_end|> </request> curta"), esperado)
         self.assertNotIn("<|", visto[0])

@@ -56,6 +56,7 @@ Para publicar dentro de um site que já existe, como `seusite.com/agenda`, use `
 | Tarefa | Comando, dentro da pasta `agenda` |
 | --- | --- |
 | Atualizar sozinho a cada mudança no GitHub | `sudo bash deploy/atualizar-sozinho.sh` (uma vez) |
+| Ligar ou testar o espelho na GPU | `sudo bash deploy/ligar-gpu.sh` |
 | Atualizar agora, à mão | `git pull && sudo bash deploy/instalar.sh` |
 | Esqueci a senha | `sudo docker compose exec app node server/senha.js` |
 | Ver mensagens do servidor | `sudo docker compose logs --tail 50 app` |

@@ -210,7 +210,7 @@ const VIEWS = {
     $$('[data-forget]').forEach((b) => { b.onclick = () => busy(b, async () => { await admin('/attendant', 'PUT', { ...bot, facts: bot.facts.filter((_, i) => i !== +b.dataset.forget) }); await refresh(); }); });
     $$('[data-idea]').forEach((b) => { b.onclick = () => faqDialog({ phrases: IDEAS[+b.dataset.idea] }); });
     $('#mirror-key').onclick = (e) => {
-      if (mirror.hasKey && !confirm('O espelho já está ligado. Se criar outra chave, ele para até você rodar o ligar.sh de novo no Mac. Continuar?')) return;
+      if (mirror.hasKey && !confirm('O espelho já está ligado. Se criar outra chave, ele para até você rodar bash deploy/ligar-gpu.sh chave no servidor. Continuar?')) return;
       busy(e.target, async () => {
         const { key } = await admin('/mirror/key', 'POST', {});
         mirror.hasKey = true;
