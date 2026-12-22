@@ -39,8 +39,11 @@ if [ ! -s .gpu/modal.toml ]; then
   [ -s .gpu/modal.toml ] || { echo "A Modal não foi autorizada. Rode de novo."; exit 1; }
 fi
 
-echo "1/3 Preparando os programas e testando na GPU. Na primeira vez leva alguns minutos."
-na_modal modal run voz_modal.py::testar || { echo "O teste falhou. Nada foi publicado, e a agenda continua igual."; exit 1; }
+trap 'echo; echo "Interrompido. Nada foi publicado agora."; exit 130' INT
+echo "1/3 Preparando os programas e testando na GPU. Pode levar até 10 minutos; cada etapa aparece aqui."
+# Ao ser interrompida, a Modal encerra sem acusar erro: só vale a linha que a própria prova escreve no fim.
+na_modal timeout 900 modal run voz_modal.py::testar 2>&1 | tee "$tmp/prova" || true
+grep -q '^PROVA APROVADA' "$tmp/prova" || { echo "O teste falhou. Nada foi publicado, e a agenda continua igual."; exit 1; }
 echo "2/3 Teste aprovado. Publicando."
 na_modal modal deploy voz_modal.py
 
@@ -67,12 +70,13 @@ P
   docker run --rm --env-file "$tmp/chaves" -v "$PWD/.gpu:/conta" -v "$tmp:/segredos" agenda-publicar python /segredos/codigo.py > "$tmp/codigo"
   read -r ENDERECO WK WS < "$tmp/codigo"
   [[ "$ENDERECO" == https://* && -n "$WK" && -n "$WS" ]] || { echo "A Modal não informou o endereço da GPU. Rode de novo."; exit 1; }
-  for _ in $(seq 15); do
-    codigo=$(printf 'header = "Modal-Key: %s"\nheader = "Modal-Secret: %s"\n' "$WK" "$WS" | curl -sSL -K - -m 280 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{}' "$ENDERECO/pronto" || true)
-    [ "$codigo" = 401 ] || break
+  for tentativa in 1 2 3 4 5 6; do
+    codigo=$(printf 'header = "Modal-Key: %s"\nheader = "Modal-Secret: %s"\n' "$WK" "$WS" | curl -sL -K - -m 150 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{}' "$ENDERECO/pronto" || true)
+    [ "$codigo" != 200 ] || break
+    echo "A GPU ainda está ligando (resposta $codigo). Tentativa $tentativa de 6."
     sleep 5
   done
-  [ "$codigo" = 200 ] || { echo "A GPU respondeu $codigo. Rode de novo em alguns minutos."; exit 1; }
+  [ "$codigo" = 200 ] || { echo "A GPU não respondeu. Últimos registros:"; na_modal timeout 40 modal app logs voz-agenda --since 20m --tail 40 || true; exit 1; }
   cp -p .env .env.antes; gravar "VOZ_URL=$ENDERECO" "VOZ_KEY=$WK" "VOZ_SECRET=$WS"
   subir || { mv .env.antes .env; subir; echo "A agenda não aceitou a mudança e voltou ao que era."; exit 1; }
   rm -f .env.antes

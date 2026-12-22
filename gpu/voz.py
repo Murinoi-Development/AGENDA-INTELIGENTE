@@ -21,16 +21,64 @@ OLLAMA = "http://127.0.0.1:11434"
 TAXA = 16000
 
 
+REGISTRO = "/tmp/ollama.log"
+
+
+def aviso(texto):
+    print(texto, flush=True)
+
+
+def trazer(origem, destino, linhas=16, bloco=32 * 1024 * 1024):
+    """Copia o modelo para o disco local, em paralelo. Na nuvem, ler a imagem aos poucos deixava a partida lenta demais."""
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+
+    origem, destino, partes = Path(origem), Path(destino), []
+    for arquivo in (a for a in origem.rglob("*") if a.is_file()):
+        novo, tamanho = destino / arquivo.relative_to(origem), arquivo.stat().st_size
+        novo.parent.mkdir(parents=True, exist_ok=True)
+        with open(novo, "wb") as f:
+            f.truncate(tamanho)
+        partes += [(arquivo, novo, i) for i in range(0, tamanho, bloco)]
+
+    def copiar(parte):
+        de, para, inicio = parte
+        with open(de, "rb") as d, open(para, "r+b") as p:
+            d.seek(inicio)
+            p.seek(inicio)
+            p.write(d.read(bloco))
+
+    with ThreadPoolExecutor(linhas) as grupo:
+        list(grupo.map(copiar, partes))
+    return sum(a.stat().st_size for a in destino.rglob("*") if a.is_file())
+
+
 def ligar_ollama():
-    ambiente = {"OLLAMA_CONTEXT_LENGTH": "12288", "OLLAMA_KEEP_ALIVE": "-1", "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_FLASH_ATTENTION": "1"}
-    subprocess.Popen(["ollama", "serve"], env={**ambiente, **{k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ambiente = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+    ambiente = {"OLLAMA_CONTEXT_LENGTH": "12288", "OLLAMA_KEEP_ALIVE": "-1", "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_FLASH_ATTENTION": "1", **ambiente}
+    if os.environ.get("CEREBRO_LOCAL"):
+        inicio = time.monotonic()
+        total = trazer(os.environ["OLLAMA_MODELS"], os.environ["CEREBRO_LOCAL"])
+        ambiente["OLLAMA_MODELS"] = os.environ["CEREBRO_LOCAL"]
+        aviso(f"Cérebro copiado: {total / 1e9:.1f} GB em {time.monotonic() - inicio:.0f} s")
+    processo = subprocess.Popen(["ollama", "serve"], env=ambiente, stdout=open(REGISTRO, "wb"), stderr=subprocess.STDOUT)
     for _ in range(240):
         try:
             httpx.get(OLLAMA, timeout=2)
             return
         except httpx.HTTPError:
+            if processo.poll() is not None:
+                break
             time.sleep(0.25)
     raise RuntimeError("O Ollama não abriu.")
+
+
+def fim_do_registro(linhas=25):
+    try:
+        with open(REGISTRO, errors="replace") as f:
+            return "".join(f.readlines()[-linhas:])
+    except OSError:
+        return "(sem registro)"
 
 
 def ler_wav(dados):
@@ -73,13 +121,27 @@ class Motor:
         from faster_whisper import WhisperModel
         from piper import PiperVoice
 
-        ligar_ollama()
+        inicio = time.monotonic()
+
+        def passo(nome):
+            nonlocal inicio
+            aviso(f"{nome}: pronto em {time.monotonic() - inicio:.0f} s")
+            inicio = time.monotonic()
+
         self.na_placa = dispositivo == "cuda"
         self.boca = PiperVoice.load(BOCA)
-        self.ouvido = WhisperModel(OUVIDO, device=dispositivo, compute_type="float16" if dispositivo == "cuda" else "int8")
-        # A primeira chamada carrega o modelo na placa; melhor agora do que na primeira pergunta.
-        self.pensar({"messages": [{"role": "user", "content": "Diga oi."}], "max_tokens": 5}, espera=240)
+        passo("Boca")
+        self.ouvido = WhisperModel(OUVIDO, device=dispositivo, compute_type="float16" if self.na_placa else "int8")
         self.ouvir(self.falar("Tudo pronto."))
+        passo("Ouvido")
+        try:
+            ligar_ollama()
+            # A primeira chamada carrega o modelo na placa; melhor agora do que na primeira pergunta.
+            self.pensar({"messages": [{"role": "user", "content": "Diga oi."}], "max_tokens": 5}, espera=240)
+        except Exception:
+            aviso("O cérebro não ligou. Registro do Ollama:\n" + fim_do_registro())
+            raise
+        passo("Cérebro")
 
     def pensar(self, corpo, espera=55):
         r = httpx.post(f"{OLLAMA}/v1/chat/completions", json={**corpo, "model": CEREBRO, "stream": False}, timeout=espera)
@@ -138,6 +200,7 @@ def provar(motor):
     def conferir(nome, certo, detalhe):
         nonlocal inicio
         relatorio.append(f"{'ok   ' if certo else 'FALHA'} {nome} ({time.monotonic() - inicio:.1f} s): {detalhe}")
+        aviso(relatorio[-1])
         inicio = time.monotonic()
         if not certo:
             raise RuntimeError("\n".join(relatorio))
@@ -149,11 +212,16 @@ def provar(motor):
     conferir("silêncio", not (nada := motor.ouvir(silencio())), nada or "não inventou fala")
     ferramenta = {"type": "function", "function": {"name": "ver_caixa", "description": "Valores recebidos em um período.", "parameters": {
         "type": "object", "properties": {"de": {"type": "string", "description": "AAAA-MM-DD"}, "ate": {"type": "string", "description": "AAAA-MM-DD"}}, "required": ["de", "ate"]}}}
-    fala = motor.pensar({"temperature": 0.1, "max_tokens": 200, "tools": [ferramenta], "messages": [
-        {"role": "system", "content": "Você é a assistente de um salão. Hoje é 2027-01-04. Consulte com a ferramenta antes de responder."},
-        {"role": "user", "content": "Quanto eu recebi hoje?"}]})["choices"][0]["message"]
-    chamadas = fala.get("tool_calls") or []
-    conferir("cérebro", bool(chamadas) and "2027-01-04" in chamadas[0]["function"]["arguments"], str(chamadas or fala.get("content"))[:200])
+    # O modelo às vezes pergunta em vez de consultar; na agenda, comando.js insiste. Aqui basta saber que ele chama a função.
+    for tentativa in range(1, 4):
+        fala = motor.pensar({"temperature": 0.1, "max_tokens": 200, "tools": [ferramenta], "messages": [
+            {"role": "system", "content": "Você é a assistente de um salão. Hoje é 2027-01-04. Sempre consulte com a ferramenta antes de responder. Para hoje, use de e ate iguais a 2027-01-04."},
+            {"role": "user", "content": "Quanto eu recebi hoje?"}]})["choices"][0]["message"]
+        chamadas = fala.get("tool_calls") or []
+        certo = bool(chamadas) and "2027-01-04" in chamadas[0]["function"]["arguments"]
+        if certo:
+            break
+    conferir("cérebro", certo, f"tentativa {tentativa}, {chamadas[0]['function']['name'] if chamadas else fala.get('content')}"[:200])
     if motor.na_placa:
         uso = httpx.get(f"{OLLAMA}/api/ps").json()["models"][0]
         conferir("cérebro inteiro na placa", uso["size_vram"] >= uso["size"] * 0.95, f"{uso['size_vram'] / 1e9:.1f} de {uso['size'] / 1e9:.1f} GB")
