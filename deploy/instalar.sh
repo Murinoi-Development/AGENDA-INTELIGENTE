@@ -2,6 +2,11 @@
 # Instala ou atualiza a agenda no VPS. Pode ser executado de novo sem perder dados.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ "$(uname -s)" != Linux ]; then
+  echo "Este computador não é o VPS. Nada foi instalado."
+  echo "Abra o terminal do servidor (na Hostinger: VPS > Gerenciar > Terminal) e rode o comando lá."
+  exit 1
+fi
 [ "$(id -u)" = 0 ] || { echo "Rode com sudo: sudo bash deploy/instalar.sh"; exit 1; }
 
 if ! docker compose version >/dev/null 2>&1; then

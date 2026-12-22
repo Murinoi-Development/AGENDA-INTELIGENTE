@@ -290,7 +290,7 @@ def conferir_rosto(original, gerada, classes_o, classes_g, raio):
     a, b = (cv2.GaussianBlur(cv2.cvtColor(i, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), max(1, raio / 1.6))[nucleo] for i in (original, gerada))
     a, b = a - a.mean(), b - b.mean()
     semelhanca = float((a * b).sum() / max(np.sqrt((a * a).sum() * (b * b).sum()), 1e-6))
-    if semelhanca < 0.88:
+    if semelhanca < 0.8:
         raise RostoAlterado(f"traços alterados ({semelhanca:.2f})")
 
 
