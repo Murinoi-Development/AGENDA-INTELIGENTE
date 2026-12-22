@@ -653,7 +653,7 @@ test('IA gratuita: corrige formato, barra preço e horário inventados e usa o m
     'A avaliação custa R$ 80,00 e tenho às 10h!', // inventou: volta para corrigir
     'A avaliação tem valor a combinar. Quer ver um horário?',
     { status: 503 }, // primeiro modelo cai, o reserva assume
-    [['ver_horarios', { procedimentos: '[1]', a_partir_de: '2027-01-05', dias: '2' }]], // formato torto, aceito
+    [['ver_horarios', { procedimentos: '[1]', a_partir_de: '2027-01-05', dias: '2', periodo: 'Manhã' }]], // formato torto, aceito
     'Tenho amanhã às 9h, pode ser?',
     'Prontinho, já marquei para você!', // mentiu: volta
     [['preparar_agendamento', { procedimentos: [1], inicio: '2027-01-05T09:00', nome: 'Ana' }]],
@@ -663,7 +663,9 @@ test('IA gratuita: corrige formato, barra preço e horário inventados e usa o m
   let state = {}, chat;
   const say = async (text) => { const r = (await call('POST', '/api/chat', { text, state, chat })).data; ({ state } = r); chat = r.chat ?? chat; return r; };
   assert.deepEqual((await say('quanto custa a avaliação?')).messages, ['A avaliação tem valor a combinar. Quer ver um horário?']);
-  assert.deepEqual((await say('tem amanhã?')).messages, ['Tenho amanhã às 9h, pode ser?']);
+  const shown = await say('tem amanhã de manhã?');
+  assert.deepEqual(shown.messages, ['Tenho amanhã às 9h, pode ser?']);
+  assert.ok(shown.options.length > 0 && shown.options.every((o) => o.value.slice(-5) < '12:00')); // botões respeitam o período pedido
   assert.notEqual(f.seen[2].model, f.seen[3].model);
   const r = await say('pode, sou a Ana, 35 99999-0001');
   assert.equal(r.messages[0], 'Confere para mim?');

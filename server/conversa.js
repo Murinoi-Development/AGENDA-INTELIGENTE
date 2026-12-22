@@ -1,4 +1,5 @@
 // Atendimento às clientes com IA. Ela conversa e consulta; quem reserva é a agenda, depois do "Confirmar" da cliente.
+import { norm } from '../public/parse.js';
 import { talk, byRules } from './atendente.js';
 import { tool, T, hidePhones, realPhone, showPhones, invented } from './ia.js';
 
@@ -23,15 +24,17 @@ ${[...known.map((k) => `- ${k}`), ...faq.map((f) => `- Pergunta: ${f.phrases.joi
 </ensinado_pela_profissional>`;
 }
 
+const PERIOD = T.maybe('manha, tarde ou noite, se a cliente disse; senão null');
+const PARTS = { manha: ['00:00', '12:00'], tarde: ['12:00', '18:00'], noite: ['18:00', '24:00'] };
 export const TOOLS = [
   tool('ver_horarios', 'Consulta horários livres de verdade na agenda. Use sempre antes de oferecer ou aceitar um horário.', {
     procedimentos: T.ids('ids dos procedimentos, na ordem'), comprimento: T.maybe('nome do comprimento do cabelo, se algum procedimento varia com ele; senão null'),
-    a_partir_de: T.text('primeiro dia, AAAA-MM-DD'), dias: T.int('quantos dias olhar, de 1 a 21') }),
+    a_partir_de: T.text('primeiro dia, AAAA-MM-DD'), dias: T.int('quantos dias olhar, de 1 a 21; se a cliente falou em um dia certo, 1'), periodo: PERIOD }),
   tool('calcular_orcamento', 'Calcula valor e duração exatos de um ou mais procedimentos.', { procedimentos: T.ids('ids'), comprimento: T.maybe('nome do comprimento ou null') }),
   tool('preparar_agendamento', 'Deixa a reserva pronta. O sistema mostra o resumo com o botão Confirmar e pede o WhatsApp se faltar. Use quando a cliente já escolheu procedimento, dia e hora.', {
     procedimentos: T.ids('ids'), comprimento: T.maybe('nome do comprimento ou null'), inicio: T.text('AAAA-MM-DDTHH:MM, um dos horários livres'), nome: T.maybe('nome da cliente, se ela disse') }),
   tool('preparar_troca', 'Prepara a troca de um horário já marcado neste aparelho. O sistema pede a confirmação.', { horario: T.int('número do horário marcado'), inicio: T.text('novo início, AAAA-MM-DDTHH:MM') }),
-  tool('ver_horarios_para_troca', 'Horários livres para trocar um horário já marcado.', { horario: T.int('número do horário marcado'), a_partir_de: T.text('AAAA-MM-DD'), dias: T.int('de 1 a 21') }),
+  tool('ver_horarios_para_troca', 'Horários livres para trocar um horário já marcado.', { horario: T.int('número do horário marcado'), a_partir_de: T.text('AAAA-MM-DD'), dias: T.int('de 1 a 21'), periodo: PERIOD }),
   tool('preparar_cancelamento', 'Prepara o cancelamento de um horário marcado neste aparelho. O sistema pede a confirmação.', { horario: T.int('número do horário marcado') }),
   tool('deixar_recado', 'Deixa um recado para a profissional responder no WhatsApp da cliente. Use para o que depende de decisão dela ou quando a cliente pedir para falar com ela. Precisa de nome e WhatsApp.', { nome: T.text('nome da cliente'), recado: T.text('o que ela precisa, em uma ou duas frases') }),
   tool('anotar_duvida', 'Anota uma pergunta geral que você não soube responder, para a profissional ensinar.', { pergunta: T.text('a pergunta, sem dados pessoais') }),
@@ -72,8 +75,9 @@ export async function converse(input, agenda, brain) {
     .filter((a) => ['scheduled', 'confirmed'].includes(a.status) && a.start > agenda.now).sort((a, b) => a.start.localeCompare(b.start));
   let prepared = false, noted = false, slots = [];
   const pick = (n) => mine[n - 1] ?? (() => { throw Object.assign(new Error('Não há horário marcado com esse número neste aparelho.'), { status: 404 }); })();
-  const look = (query, from, days) => {
-    const all = agenda.days(query).filter((d) => d.date >= from && d.slots.length).slice(0, Math.min(21, Math.max(1, days)));
+  const look = (query, from, days, period) => {
+    const [min, max] = PARTS[norm(period ?? '')] ?? ['00:00', '24:00'];
+    const all = agenda.days(query).map((d) => ({ ...d, slots: d.slots.filter((x) => x.time >= min && x.time < max) })).filter((d) => d.date >= from && d.slots.length).slice(0, Math.min(21, Math.max(1, days)));
     slots = all.flatMap((d) => d.slots.map((x) => ({ start: `${d.date}T${x.time}`, best: x.best })));
     return all.length ? all.map((d) => ({ dia: d.date, semana: DAYS[new Date(`${d.date}T12:00Z`).getUTCDay()], horarios: d.slots.map((x) => x.time) })) : 'Nenhum horário livre nesse período.';
   };
@@ -90,14 +94,14 @@ export async function converse(input, agenda, brain) {
   };
   const run = (name, x) => {
     const query = { services: x.procedimentos, size: x.comprimento ?? '' };
-    if (name === 'ver_horarios') { const r = look(query, x.a_partir_de, x.dias); Object.assign(s, { mode: 'book', services: query.services, size: query.size, start: '' }); return r; }
+    if (name === 'ver_horarios') { const r = look(query, x.a_partir_de, x.dias, x.periodo); Object.assign(s, { mode: 'book', services: query.services, size: query.size, start: '' }); return r; }
     if (name === 'calcular_orcamento') { const q = agenda.quote(query); return { itens: q.items.map((i) => ({ nome: i.name, valor: money(i.price_cents) })), total: money(q.price_cents), duracao_min: q.duration }; }
     if (name === 'preparar_agendamento') {
       free(query, x.inicio);
       Object.assign(s, { mode: 'book', services: query.services, size: query.size, start: x.inicio, name: x.nome?.slice(0, 80) || s.name, step: '' });
       prepared = true; return s.phone ? 'Pronto: o resumo com o botão Confirmar aparece logo abaixo da sua mensagem.' : 'Pronto: o sistema vai pedir o WhatsApp logo abaixo da sua mensagem.';
     }
-    if (name === 'ver_horarios_para_troca') { const a = pick(x.horario), r = look({ booking: a.token }, x.a_partir_de, x.dias); Object.assign(s, { mode: 'move', target: a.token, start: '' }); return r; }
+    if (name === 'ver_horarios_para_troca') { const a = pick(x.horario), r = look({ booking: a.token }, x.a_partir_de, x.dias, x.periodo); Object.assign(s, { mode: 'move', target: a.token, start: '' }); return r; }
     if (name === 'preparar_troca') { const a = pick(x.horario); free({ booking: a.token }, x.inicio); Object.assign(s, { mode: 'move', target: a.token, start: x.inicio, step: '' }); prepared = true; return 'A confirmação aparece logo abaixo da sua mensagem.'; }
     if (name === 'preparar_cancelamento') { Object.assign(s, { mode: 'cancel', target: pick(x.horario).token, step: '' }); prepared = true; return 'A confirmação aparece logo abaixo da sua mensagem.'; }
     if (name === 'deixar_recado') {
