@@ -677,7 +677,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     const data = await readFile(file).catch(() => fail(404, 'Página não encontrada.'));
     const etag = `"${sha(data).slice(0, 20)}"`;
     res.setHeader('ETag', etag);
-    res.setHeader('Cache-Control', path.startsWith('/fonts/') ? 'public, max-age=31536000, immutable' : 'no-cache');
+    res.setHeader('Cache-Control', path.startsWith('/fonts/') ? 'public, max-age=31536000, immutable' : 'private, no-cache');
     if (req.headers['if-none-match'] === etag) { res.writeHead(304).end(); return; }
     res.setHeader('Content-Type', MIME[extname(file)] || 'application/octet-stream');
     res.end(req.method === 'HEAD' ? undefined : data);

@@ -1,15 +1,16 @@
 // Abre instantâneo e resiste a queda de rede. Dados da agenda nunca são guardados aqui.
-const CACHE = 'agenda-v13';
+const CACHE = 'agenda-v14';
 const ROOT = new URL('.', self.location).pathname; // "/" ou "/agenda/"
 const SHELL = ['./', './admin', './style.css', './app.js', './admin.js', './ui.js', './parse.js', './brand.js', './reminders.js', './mirror.js', './pricing.js', './painel.js', './atender.js', './conversa.js', './voltar.js', './servicos.js', './config.js',
   './fonts/marcellus-latin-400-normal.woff2', './fonts/figtree-latin-wght-normal.woff2', './icons/icon-192.png'];
-self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
+self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys()
   .then((k) => Promise.all(k.filter((x) => x.startsWith('agenda-') && x !== CACHE).map((x) => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || !url.pathname.startsWith(ROOT) || /^(api|calendario)\//.test(url.pathname.slice(ROOT.length))) return;
-  e.respondWith(fetch(e.request).then((res) => {
+  // Confere sempre se há versão nova, mesmo que a hospedagem mande guardar os arquivos por horas.
+  e.respondWith((e.request.mode === 'navigate' ? fetch(e.request) : fetch(e.request, { cache: 'no-cache' })).then((res) => {
     if (res.ok && !url.search) { const copy = res.clone(); e.waitUntil(caches.open(CACHE).then((c) => c.put(e.request, copy))); }
     return res;
   }).catch(async () => (await caches.match(e.request, { ignoreSearch: true })) || Response.error()));

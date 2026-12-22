@@ -79,11 +79,11 @@ class FotoInadequada(Exception):
     pass
 
 
-def chamar(caminho, corpo):
+def chamar(caminho, corpo, prazo=90):
     pedido = urllib.request.Request(
         f"{URL}/api/worker/{caminho}", json.dumps(corpo).encode(),
         {"Content-Type": "application/json", "Authorization": f"Bearer {CHAVE}", "User-Agent": "espelho-gpu"})
-    with urllib.request.urlopen(pedido, timeout=30) as r:
+    with urllib.request.urlopen(pedido, timeout=prazo) as r:
         return json.load(r)
 
 
@@ -427,10 +427,15 @@ def atender(pedido, segmentar, motor, comparar):
     except Exception as e:  # um pedido com defeito não derruba o serviço
         print(f"Falha: {type(e).__name__}", flush=True)
         resposta = {"error": "Algo falhou na simulação. Tente de novo."}
-    try:
-        chamar(pedido["id"], resposta)
-    except (OSError, ValueError) as e:
-        print(f"Resultado não entregue ({type(e).__name__}).", flush=True)
+    for espera in (2, 5, 10, 20, 0):  # queda de rede na entrega não joga fora a simulação pronta
+        try:
+            chamar(pedido["id"], resposta)
+            break
+        except (OSError, ValueError) as e:
+            print(f"Resultado não entregue ({type(e).__name__}).", flush=True)
+            if isinstance(e, urllib.error.HTTPError) and e.code < 500:
+                break
+            time.sleep(espera)
     print(f"Pedido concluído em {time.monotonic() - inicio:.1f}s", flush=True)
 
 

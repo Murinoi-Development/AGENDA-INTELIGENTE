@@ -4,7 +4,7 @@ const KEEP_MS = 15 * 60_000;   // tudo some em até 15 minutos
 const LEASE_MS = 600_000;      // GPU que não responde perde o pedido
 const ONLINE_MS = 45_000;
 const MAX_JOBS = 12;
-const CONTACT_MS = 5 * 60_000; // GPU chamada que não aparece
+const CONTACT_MS = 10 * 60_000; // GPU chamada que não aparece; ligar do zero leva minutos
 const REWAKE_MS = 150_000;
 
 /** Fila apenas em memória: nenhuma foto vai para disco, banco ou backup. */
@@ -54,7 +54,7 @@ export function createMirror(clock = Date.now, wake = null) {
       const j = jobs.get(id);
       if (!j) return null;
       const ahead = j.status === 'waiting' ? [...jobs.values()].filter((o) => o.photos && o.created < j.created).length : 0;
-      return { status: j.status, ahead, warming: j.status === 'waiting' && clock() - seen > ONLINE_MS, images: j.images, error: j.error };
+      return { status: j.status, ahead, warming: j.status === 'waiting' && ![...jobs.values()].some((o) => o.status === 'running') && clock() - seen > ONLINE_MS, images: j.images, error: j.error };
     },
     remove: (id) => jobs.delete(id),
     take() {
@@ -68,7 +68,7 @@ export function createMirror(clock = Date.now, wake = null) {
     finish(id, { images, error }) {
       seen = clock();
       const j = jobs.get(id);
-      if (!j || j.status !== 'running') return; // apagado pela cliente ou expirado
+      if (!j?.photos) return; // apagado pela cliente, expirado ou já entregue; resultado atrasado ainda vale
       // As fotos enviadas são descartadas assim que a simulação termina.
       Object.assign(j, images ? { status: 'done', images } : { status: 'failed', error }, { photos: null });
     },

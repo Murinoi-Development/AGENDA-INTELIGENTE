@@ -99,10 +99,12 @@ dialog h2 { font-size: 1.5rem; padding-right: 2.5rem; } .close { position: absol
 .mirror-card { display: grid; gap: .15rem; width: 100%; text-align: left; margin-bottom: .6rem; padding: 1.1rem 1.2rem; border-radius: 14px; background: var(--moss); color: #fff; } .mirror-card:hover { background: #343d2a; }
 .booking main > .summary { margin-bottom: 1rem; }
 .shot { position: relative; width: min(100%, 420px); border-radius: 18px; overflow: hidden; background: var(--line); margin-bottom: 1rem; } .shot img { display: block; width: 100%; }
-.shot .after { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--cut)); }
-.shot::after { content: ''; position: absolute; inset: 0 auto 0 var(--cut); width: 2px; background: #fff; } .shot:not(.compare)::after { display: none; }
+.shot .after { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--new)) 0 0); }
+.shot::after { content: ''; position: absolute; inset: 0 auto 0 var(--new); width: 2px; background: #fff; } .shot:not(.compare)::after { display: none; }
 .shot figcaption { position: absolute; left: 10px; bottom: 10px; z-index: 1; padding: .15rem .6rem; border-radius: 6px; background: rgb(37 43 32 / .8); color: #fff; font-size: .875rem; }
-.slider { width: min(100%, 420px); min-height: 44px; padding: 0; border: 0; background: none; accent-color: var(--moss); }
+.versus { display: flex; align-items: center; gap: .6rem; width: min(100%, 420px); margin-bottom: 1.25rem; }
+.versus button { flex: none; min-height: 44px; padding: 0 .85rem; border: 1px solid #8b937e; border-radius: 10px; background: var(--paper); font-weight: 500; } .versus [aria-pressed=true] { background: var(--moss); border-color: var(--moss); color: #fff; }
+.slider { flex: 1; width: 100%; min-width: 0; min-height: 44px; padding: 0; border: 0; background: none; accent-color: var(--moss); }
 .working img { animation: breathe 1.8s ease-in-out infinite alternate; } @keyframes breathe { to { opacity: .55; } }
 .duo { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; max-width: 520px; margin-bottom: 1.25rem; }
 .slot { display: grid; gap: .5rem; align-content: start; min-width: 0; } .slot h2 { font: 600 1rem Figtree, sans-serif; }
