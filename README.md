@@ -20,6 +20,7 @@ Na primeira execução, o terminal mostra o e-mail e a senha do painel. Para def
 - **Entende português:** a cliente escreve "sexta à tarde" e vê só o que serve. No painel, "Ana sexta 14h corte e escova longo" já preenche o atendimento.
 - **Atendente virtual:** conversa no site e no app, faz orçamento, marca, troca e cancela horários e informa preços e expediente. O que não souber aparece no **Radar**. Sem IA, segue regras fixas e não custa nada por mensagem. Com IA, conversa de forma natural: `bash deploy/ligar-ia.sh` liga modelos abertos na cota grátis da Cloudflare (uma prova escolhe o melhor); `bash deploy/ligar-ia.sh paga` usa a Anthropic.
 - **Comando de voz:** no painel, toque no microfone e diga "marca a Ana sexta às 14h", "faz um orçamento para a Bia", "aprenda que aceitamos Pix" ou "responde à Carla que pode". Cada mudança vira um cartão para confirmar.
+- **Conversa ao vivo:** fale com a assistente do painel como em uma ligação, com resposta imediata, podendo interromper. Usa o gpt-realtime-2.1 da OpenAI, sucessor do GPT-4o Realtime (desligado em maio de 2026). Ligue com `bash deploy/ligar-ia.sh voz`; é cobrado por uso, com limite mensal em **Ajustes**.
 - **Combina procedimentos** no mesmo horário. Tempo e preço somam sozinhos e podem variar com o comprimento do cabelo.
 - **Sugere horários** que encostam em outros atendimentos e impede horário duplo, mesmo com dois pedidos ao mesmo tempo.
 - **Remarca fácil:** no painel, arraste o atendimento (no celular, segure e arraste). A cliente também troca o próprio horário pelo site ou app.
@@ -72,6 +73,8 @@ sudo docker compose start app
 ```
 
 **Privacidade da IA:** quando ligada, o texto das conversas vai para a Cloudflare (ou para a Anthropic, na opção paga), sem telefones. Preço ou horário que não exista na agenda é barrado antes de a cliente ler. Reservas, preços e cancelamentos são sempre validados pela agenda e confirmados por uma pessoa. O uso da cota (ou o gasto) e o limite por dia ficam em **Ajustes > Atendente virtual**.
+
+**Privacidade da conversa ao vivo:** nela, sua voz vai para a OpenAI, junto com tudo o que você falar, inclusive telefones ditados. Os dados consultados (nomes de clientes, agenda, caixa) também vão, como texto, com só o final dos telefones cadastrados. Só abre com login no painel, desliga após 45 segundos de silêncio ou 15 minutos, e nada muda sem a sua confirmação.
 
 **Avisos:** ative em **Ajustes**, no navegador do celular ou computador. No iPhone, primeiro adicione o painel à Tela de Início. O app da cliente lembra do horário um dia e duas horas antes.
 

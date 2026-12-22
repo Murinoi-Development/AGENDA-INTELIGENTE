@@ -9,6 +9,7 @@ import { dailyBackup } from '../server/backup.js';
 import { openDb, ensureAdmin } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { cloudflare } from '../server/gratis.js';
+import { openai } from '../server/aovivo.js';
 import { daySlots } from '../server/schedule.js';
 import { parseWhen, matches, resolveDate } from '../public/parse.js';
 import { findServices } from '../public/parse.js';
@@ -707,4 +708,53 @@ test('comando de voz: responde dúvida de cliente, muda preço e confirma horár
   assert.equal(radar.questions.length, 0);
   assert.equal((await call('GET', '/api/info')).data.services[0].price_cents, 15000);
   assert.equal((await admin('GET', '/agenda?from=2027-01-05&to=2027-01-05')).data.appointments[0].status, 'confirmed');
+});
+
+test('conversa ao vivo: a chave fica no servidor, as ações são validadas e o gasto tem limite', async (t) => {
+  const seen = [];
+  const fetcher = async (url, o) => { seen.push({ url, o }); return new Response('v=0\r\nresposta', { status: 201, headers: { location: '/v1/realtime/calls/rtc_1' } }); };
+  const { call, login } = await start(t, { voice: { model: 'gpt-realtime-2.1', connect: openai('sk-secreta', { fetcher, maxMs: 20 }) } });
+  assert.equal((await call('POST', '/api/admin/live', { sdp: 'v=0' })).status, 401);
+  const admin = await login();
+  assert.equal((await admin('GET', '/live')).data.on, true);
+  assert.equal((await admin('POST', '/live', { sdp: 'x' })).status, 400);
+
+  const r = await admin('POST', '/live', { sdp: 'v=0\r\noferta' });
+  assert.equal(r.data.sdp, 'v=0\r\nresposta');
+  assert.ok(!JSON.stringify(r.data).includes('sk-'));
+  assert.equal(seen[0].o.headers.Authorization, 'Bearer sk-secreta');
+  assert.equal(seen[0].o.body.get('sdp'), 'v=0\r\noferta');
+  const session = JSON.parse(seen[0].o.body.get('session'));
+  assert.equal(session.model, 'gpt-realtime-2.1');
+  assert.match(session.instructions, /2027-01-04 08:00, segunda-feira/);
+  assert.ok(['marcar', 'confirmar_preparados'].every((n) => session.tools.some((x) => x.name === n && x.parameters.type === 'object')));
+  await new Promise((ok) => { setTimeout(ok, 80); });
+  assert.match(seen[1].url, /rtc_1\/hangup$/); // o servidor desliga no tempo máximo
+
+  const args = { cliente_id: null, nome: 'Bia Lima', telefone: '35 97777-6666', procedimentos: [1], comprimento: null, inicio: '2027-01-05T14:00', valor_centavos: null };
+  const tool = await admin('POST', '/live/tool', { name: 'marcar', args });
+  assert.equal(tool.data.actions[0].data.phone, '35977776666');
+  assert.equal((await admin('POST', '/live/tool', { name: 'buscar_cliente', args: { nome: 'Bia' } })).data.output.length, 0); // só preparou
+  assert.equal((await admin('POST', '/command/run', tool.data.actions[0])).status, 200);
+  const again = await admin('POST', '/live/tool', { name: 'marcar', args });
+  assert.match(again.data.output.erro, /Já existe/); assert.equal(again.data.actions.length, 0);
+  assert.match((await admin('POST', '/live/tool', { name: 'apagar_tudo', args: {} })).data.output.erro, /não existe/);
+
+  // 1 milhão seria demais em uma resposta: 100 mil de áudio na entrada, metade em cache, e 10 mil na saída.
+  const usage = { input_token_details: { audio_tokens: 1e5, text_tokens: 0, cached_tokens_details: { audio_tokens: 5e4 } }, output_token_details: { audio_tokens: 1e4 } };
+  assert.equal((await admin('POST', '/live/usage', { usage })).data.stop, false);
+  const bot = (await admin('GET', '/attendant')).data;
+  assert.ok(Math.abs(bot.usage.voice_usd - 2.26) < 1e-9);
+  await admin('PUT', '/attendant', { ...bot, voice_max: 2 });
+  assert.equal((await admin('POST', '/live', { sdp: 'v=0' })).status, 429);
+});
+
+test('conversa ao vivo: sem chave fica escondida; erro da OpenAI vira aviso claro', async (t) => {
+  const off = await (await start(t)).login();
+  assert.equal((await off('GET', '/live')).data.on, false);
+  assert.equal((await off('POST', '/live', { sdp: 'v=0' })).status, 404);
+  const fetcher = async () => new Response('{"error":{"code":"insufficient_quota"}}', { status: 429 });
+  const on = await (await start(t, { voice: { model: 'gpt-realtime-2.1-mini', connect: openai('k', { fetcher }) } })).login();
+  const r = await on('POST', '/live', { sdp: 'v=0' });
+  assert.equal(r.status, 502); assert.match(r.data.error, /sem créditos/);
 });
