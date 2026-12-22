@@ -8,9 +8,8 @@ import { ring } from './push.js';
 import { createMirror } from './mirror.js';
 import { talk } from './atendente.js';
 import { converse } from './conversa.js';
-import { command } from './comando.js';
+import { command, plainKey } from './comando.js';
 import { createBrain } from './ia.js';
-import { MAX_MINUTES, liveCost, liveSession, liveTool } from './aovivo.js';
 import { CLIENTS, DAILY } from './gratis.js';
 import { norm } from '../public/parse.js';
 import { METHODS, quote } from '../public/pricing.js';
@@ -33,7 +32,6 @@ for (const range of ['173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '1
   CLOUDFLARE.addSubnet(net, +bits, net.includes(':') ? 'ipv6' : 'ipv4');
 }
 const SESSION_MS = 30 * 864e5;
-const VOICE_MAX = 10; // US$ por mês em conversa ao vivo, até ela mudar em Ajustes
 const DUMMY_HASH = hashPassword('senha-inexistente');
 
 class HttpError extends Error {
@@ -58,7 +56,7 @@ export function phoneBR(v) {
   return d;
 }
 
-export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', basePath = '', backup, fetcher, modal, ai, voice } = {}) {
+export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', basePath = '', backup, fetcher, modal, ai, gpu } = {}) {
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
@@ -210,7 +208,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     method, admin, handler, ...extra,
     re: new RegExp(`^${path.replace(/:(\w+)/g, '(?<$1>[\\w-]+)').replace('.ics', '\\.ics')}$`),
   });
-  const adminRoute = (m, p, h) => route(m, `/api/admin${p}`, h, true);
+  const adminRoute = (m, p, h, extra) => route(m, `/api/admin${p}`, h, true, extra);
 
   // `version` mostra qual commit está no ar; `busy`, se há simulação em andamento.
   route('GET', '/api/health', () => ({ ok: true, version: process.env.VERSAO || null, busy: mirror.busy() }));
@@ -322,9 +320,10 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   // ---------- inteligência artificial (opcional) ----------
   function aiUsage() {
     const u = setting('ai_usage'), day = today(), month = day.slice(0, 7), utc = now().toISOString().slice(0, 10); // a cota grátis zera em UTC
-    return { utc, units: u.utc === utc ? u.units : 0, day, messages: u.day === day ? u.messages : 0, usd: u.day === day ? u.usd : 0, month, month_usd: u.month === month ? u.month_usd : 0, voice_usd: u.month === month ? u.voice_usd ?? 0 : 0 };
+    return { utc, units: u.utc === utc ? u.units : 0, day, messages: u.day === day ? u.messages : 0, usd: u.day === day ? u.usd : 0, month, month_usd: u.month === month ? u.month_usd : 0 };
   }
   const brain = ai && createBrain({ ...ai, ...(ai.make && { create: ai.make({ used: () => aiUsage().units, add: (n) => { const u = aiUsage(); save('ai_usage', { ...u, units: u.units + n }); } }) }), clock: () => now().getTime(), onUsage: (usd) => { const u = aiUsage(); save('ai_usage', { ...u, usd: u.usd + usd, month_usd: u.month_usd + usd }); } });
+  const gpuBrain = gpu && { ...createBrain({ create: gpu.create, model: 'gratis', clock: () => now().getTime() }), exact: true };
   /** Tenta com a IA; se ela faltar, atrasar ou passar do limite do dia, as regras fixas respondem. */
   async function withBrain(fn, capped) {
     const u = aiUsage();
@@ -362,7 +361,19 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
 
   // ---------- comandos da profissional ----------
   const names = (ids) => ids.map((id) => service(id).name).join(' + ');
+  const clientsNamed = (name) => {
+    const parts = norm(String(name)).split(/\s+/).filter(Boolean);
+    return parts.length ? all('SELECT id, name, phone FROM clients ORDER BY name COLLATE NOCASE').filter((c) => parts.every((p) => norm(c.name).split(/\s+/).some((x) => x.startsWith(p)))) : [];
+  };
   function person(d) {
+    // Modelos menores às vezes pulam a busca ou erram o id: o nome falado é que vale.
+    if (d.name && !d.phone) {
+      const found = clientsNamed(d.name);
+      if (!found.some((c) => c.id === d.client_id)) {
+        if (found.length > 1) fail(409, `Há mais de uma cliente com esse nome: ${found.slice(0, 5).map((c) => c.name).join(', ')}. Pergunte qual é.`);
+        if (found.length || d.client_id != null) d = { ...d, client_id: found[0]?.id ?? null };
+      }
+    }
     if (d.client_id != null) return get('SELECT id, name, phone FROM clients WHERE id = ?', d.client_id) || fail(404, 'Cliente não encontrada. Procure de novo pelo nome.');
     const name = text(d.name, 80, 'nome da cliente');
     if (!d.phone) fail(400, `${name} é cliente nova: falta o WhatsApp com DDD.`);
@@ -377,6 +388,15 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
       const fact = text(d.fact, 300, 'o que ensinar');
       const q = d.question_id != null ? get('SELECT id, text FROM questions WHERE id = ?', d.question_id) || fail(404, 'Dúvida não encontrada. Veja as pendências de novo.') : null;
       return card('Ensinar à atendente', [...(q ? [`Dúvida: ${q.text}`] : []), fact], { fact, ...(q && { question_id: q.id }) });
+    }
+    if (kind === 'learn') {
+      const phrase = text(d.phrase, 80, 'a frase do comando'), action = text(d.action, 300, 'o que fazer');
+      if (plainKey(phrase).length < 3) fail(400, 'Diga uma frase um pouco maior para o comando.');
+      return card('Aprender comando', [`Quando você disser: “${phrase}”`, `Eu faço: ${action}`], { phrase, action });
+    }
+    if (kind === 'unlearn') {
+      const c = all('SELECT * FROM learned').find((x) => x.key === plainKey(text(d.phrase, 80))) || fail(404, 'Não encontrei esse comando entre os aprendidos.');
+      return card('Esquecer comando', [`“${c.phrase}”`, c.action], { phrase: c.phrase });
     }
     if (kind === 'forget') {
       if (!(setting('attendant').facts ?? []).includes(d.fact)) fail(404, 'Não encontrei esse fato entre os ensinados.');
@@ -432,6 +452,11 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
         if (!known.includes(data.fact)) save('attendant', { ...attendant, facts: [...known, data.fact] });
         return { done: 'Aprendido.' };
       }
+      case 'learn':
+        if (get('SELECT COUNT(*) AS n FROM learned').n >= 60) fail(409, 'Já guardo 60 comandos. Apague algum em Ajustes.');
+        run('INSERT INTO learned (key, phrase, action, created) VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET phrase = excluded.phrase, action = excluded.action', plainKey(data.phrase), data.phrase, data.action, localNow());
+        return { done: 'Comando aprendido.' };
+      case 'unlearn': run('DELETE FROM learned WHERE key = ?', plainKey(data.phrase)); return { done: 'Comando esquecido.' };
       case 'forget': save('attendant', { ...attendant, facts: known.filter((f) => f !== data.fact) }); return { done: 'Esquecido.' };
       case 'book': {
         const c = person(data), job = plan(data);
@@ -471,9 +496,9 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     const { faq, facts = [] } = setting('attendant');
     const day = (d) => (T.isDate(d) ? d : fail(400, 'Data inválida.'));
     return {
-      today: today(), now: localNow(), faq, known: facts, info: () => ({ ...publicInfo(), hours: setting('hours') }), check,
+      today: today(), now: localNow(), faq, known: facts, learned: all('SELECT phrase, action FROM learned ORDER BY id'), info: () => ({ ...publicInfo(), hours: setting('hours') }), check,
       // Telefones não vão para a IA; ela trabalha com o id da cliente.
-      find: (name) => all('SELECT id, name, phone FROM clients ORDER BY name COLLATE NOCASE').filter((c) => norm(String(name)).split(/\s+/).filter(Boolean).every((p) => norm(c.name).split(/\s+/).some((x) => x.startsWith(p)))).slice(0, 8)
+      find: (name) => clientsNamed(name).slice(0, 8)
         .map((c) => ({ id: c.id, nome: c.name, final_telefone: c.phone.slice(-4),
           proximos: all(`SELECT a.id, a.start, ${LABEL} AS service FROM appointments a WHERE a.client_id = ? AND a.status IN ('scheduled','confirmed') AND a.start >= ? ORDER BY a.start LIMIT 5`, c.id, localNow()).map((a) => ({ atendimento_id: a.id, inicio: a.start, procedimentos: a.service })),
           ultimo: get(`SELECT a.start, ${LABEL} AS service FROM appointments a WHERE a.client_id = ? AND a.status = 'done' ORDER BY a.start DESC LIMIT 1`, c.id) ?? null })),
@@ -491,36 +516,36 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     };
   }
   adminRoute('POST', '/command', ({ body }) => {
-    const said = text(body.text, 1000, 'comando'), desk = openDesk();
-    return withBrain((b) => command({ text: said, chat: text(body.chat, 40) }, desk, b), false);
+    const input = { text: text(body.text, 1000, 'comando'), chat: text(body.chat, 40) }, desk = openDesk(), rest = () => withBrain((b) => command(input, desk, b), false);
+    // Em conversa, ou com a GPU já ligada, quem pensa é o nosso modelo. Se ele falhar, segue como antes.
+    if (!gpu || !(body.live === true || gpu.ready())) return rest();
+    return command(input, desk, gpuBrain).catch((e) => {
+      if (e instanceof HttpError || e.status === 429 && !e.headers) throw e;
+      console.error('Assistente na GPU falhou:', String(e.message).slice(0, 200));
+      return rest();
+    });
   });
 
-  // ---------- conversa por voz ao vivo (opcional) ----------
-  const voiceSpent = () => aiUsage().voice_usd >= (setting('attendant').voice_max ?? VOICE_MAX);
-  const needVoice = () => voice || fail(404, 'A conversa ao vivo não está ligada no servidor.');
-  adminRoute('GET', '/live', () => ({ on: !!voice }));
-  adminRoute('POST', '/live', async ({ body, ip }) => {
-    needVoice();
-    if (typeof body.sdp !== 'string' || !body.sdp.startsWith('v=0')) fail(400, 'Não foi possível iniciar o áudio.');
-    if (voiceSpent()) fail(429, 'O limite de gasto com voz deste mês foi atingido. Você pode aumentar em Ajustes.');
-    limit(ip, 'live', 30, 36e5);
-    const day = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', timeZone: 'UTC' }).format(new Date(`${today()}T12:00Z`));
-    return { sdp: await voice.connect(body.sdp, liveSession(openDesk(), voice.model, `Agora: ${localNow().replace('T', ' ')}, ${day}.`)), minutes: MAX_MINUTES };
-  });
-  adminRoute('POST', '/live/tool', ({ body }) => { needVoice(); return liveTool(openDesk(), text(body.name, 40), body.args && typeof body.args === 'object' ? body.args : {}); });
-  adminRoute('POST', '/live/usage', ({ body }) => {
-    needVoice();
-    const u = aiUsage();
-    save('ai_usage', { ...u, voice_usd: u.voice_usd + liveCost(voice.model, body.usage, body.seconds) });
-    return { stop: voiceSpent() };
-  });
+  // ---------- conversa por voz na nossa GPU (opcional) ----------
+  const needGpu = (ip) => { if (!gpu) fail(404, 'A conversa por voz não está ligada no servidor.'); limit(ip, 'live', 900, 36e5); };
+  adminRoute('GET', '/live', () => ({ on: !!gpu }));
+  adminRoute('POST', '/live/wake', ({ ip }) => { needGpu(ip); return { ready: gpu.wake() }; });
+  adminRoute('POST', '/live/hear', async ({ body, ip }) => {
+    needGpu(ip);
+    if (typeof body.audio !== 'string' || !/^UklGR[\w+/=]+$/.test(body.audio)) fail(400, 'Áudio inválido.');
+    // Nomes que o ouvido deve reconhecer: procedimentos e clientes com horário por perto.
+    const near = all(`SELECT DISTINCT booked_name AS n FROM appointments WHERE start >= ? AND start < ? LIMIT 25`, T.addDays(today(), -3), T.addDays(today(), 15)).map((x) => x.n);
+    return { text: await gpu.hear(body.audio, [...all('SELECT name AS n FROM services WHERE active = 1 LIMIT 25').map((x) => x.n), ...near].join(', ')) };
+  }, { maxBody: 2_000_000 });
+  adminRoute('POST', '/live/speak', async ({ body, ip }) => { needGpu(ip); return { audio: await gpu.speak(text(body.text, 1500, 'texto')) }; });
+  adminRoute('DELETE', '/learned/:id', ({ params }) => { run('DELETE FROM learned WHERE id = ?', params.id); return { ok: true }; });
   adminRoute('DELETE', '/messages/:id', ({ params }) => { run('DELETE FROM messages WHERE id = ?', params.id); return { ok: true }; });
-  adminRoute('GET', '/attendant', () => ({ facts: [], daily: 300, voice_max: VOICE_MAX, ...setting('attendant'), voice: voice?.model ?? null, ai: !!ai, free: !!ai?.make, quota: DAILY, usage: aiUsage() }));
+  adminRoute('GET', '/attendant', () => ({ facts: [], daily: 300, ...setting('attendant'), gpu: !!gpu, learned: all('SELECT * FROM learned ORDER BY phrase'), ai: !!ai, free: !!ai?.make, quota: DAILY, usage: aiUsage() }));
   adminRoute('PUT', '/attendant', ({ body }) => {
     if (!Array.isArray(body.faq) || body.faq.length > 60) fail(400, 'Confira as respostas.');
     const old = setting('attendant'), facts = body.facts ?? old.facts ?? [];
     if (!Array.isArray(facts) || facts.length > 120) fail(400, 'Confira o que foi ensinado.');
-    save('attendant', { facts: facts.map((f) => text(f, 300)).filter(Boolean), daily: body.daily === undefined ? old.daily ?? 300 : int(body.daily, 0, 5000, 'limite por dia'), voice_max: body.voice_max === undefined ? old.voice_max ?? VOICE_MAX : int(body.voice_max, 0, 1000, 'limite de voz por mês'), enabled: body.enabled === true, name: text(body.name, 40, 'nome do atendente'), faq: body.faq.map((f) => {
+    save('attendant', { facts: facts.map((f) => text(f, 300)).filter(Boolean), daily: body.daily === undefined ? old.daily ?? 300 : int(body.daily, 0, 5000, 'limite por dia'), enabled: body.enabled === true, name: text(body.name, 40, 'nome do atendente'), faq: body.faq.map((f) => {
       const phrases = (Array.isArray(f?.phrases) ? f.phrases : []).slice(0, 12).map((p) => text(p, 150)).filter(Boolean);
       if (!phrases.length) fail(400, 'Escreva ao menos uma pergunta.');
       return { phrases, answer: text(f.answer, 600, 'resposta') };

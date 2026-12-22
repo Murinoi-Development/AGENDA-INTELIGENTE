@@ -1,93 +1,108 @@
-// Conversa por voz em tempo real com a assistente. O som vai direto para a OpenAI; as ações passam pelo nosso servidor.
+// Conversa por voz de mãos livres. Percebe quando ela começa e termina de falar, manda o trecho para a nossa GPU e toca a resposta.
 import { admin } from './painel.js';
+import { norm } from './parse.js';
 
-const IDLE = 45_000; // silêncio até desligar sozinha, para não gastar à toa
-export const canLive = 'RTCPeerConnection' in window && !!navigator.mediaDevices?.getUserMedia;
+const IDLE = 60_000, LONGEST = 15 * 60_000, RATE = 16_000;
+const START = 4, END = 20, BEFORE = 10, MAX = 700, LEAST = 8; // em pedaços de 40 ms
+export const canLive = typeof AudioWorkletNode !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
 
-/**
- * `ui.state(nome)`: ligando, ouvindo, pensando ou falando. `ui.heard()` abre a fala dela e devolve quem recebe o texto.
- * `ui.said(texto)`: fala da assistente. `ui.screen(nome)`: ações da tela. `ui.actions(lista)`: cartões. `ui.end(aviso)`: acabou.
- */
+/** Separa a fala do silêncio pelo volume, comparado com o barulho do ambiente. */
+export function createEar(onStart, onEnd) {
+  const levels = [];
+  let loud = 0, quiet = 0, take = null, recent = [];
+  return (block, busy) => {
+    const level = Math.sqrt(block.reduce((s, v) => s + v * v, 0) / block.length);
+    // Fala tem pausas e barulho constante, como secador, não: o ponto mais baixo dos últimos 3 segundos é o ruído do lugar.
+    levels.push(level); if (levels.length > 75) levels.shift();
+    const floor = Math.min(0.06, ...levels);
+    // Enquanto a assistente fala, o som dela pode voltar pelo microfone: exige voz mais forte e por mais tempo.
+    const speech = level > Math.max(0.01, floor * 3) * (busy ? 2.5 : 1);
+    if (!take) {
+      recent.push(block); if (recent.length > BEFORE + START * 3) recent.shift();
+      loud = speech ? loud + 1 : 0;
+      if (loud >= (busy ? START * 2.5 : START)) { take = recent; recent = []; quiet = 0; onStart(); }
+      return;
+    }
+    take.push(block);
+    quiet = speech ? 0 : quiet + 1;
+    if (quiet < END && take.length < MAX) return;
+    const said = take, spoken = said.length - quiet;
+    take = null; loud = 0;
+    onEnd(spoken - BEFORE >= LEAST ? said : null);
+  };
+}
+
+/** Junta os pedaços em um WAV de 16 kHz, em base64. */
+export function toWav(blocks, rate) {
+  const all = new Float32Array(blocks.reduce((n, b) => n + b.length, 0)), step = rate / RATE, n = Math.floor(all.length / step);
+  let at = 0; for (const b of blocks) { all.set(b, at); at += b.length; }
+  const bytes = new Uint8Array(44 + n * 2), v = new DataView(bytes.buffer), put = (i, s) => [...s].forEach((c, k) => v.setUint8(i + k, c.charCodeAt(0)));
+  put(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); put(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); put(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    const from = Math.floor(i * step), to = Math.max(from + 1, Math.floor((i + 1) * step));
+    let sum = 0; for (let k = from; k < to; k++) sum += all[k];
+    v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sum / (to - from))) * 32767, true);
+  }
+  let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(s);
+}
+
+/** O microfone pegou a própria assistente? Compara o que ouviu com o que ela acabou de dizer. */
+export function isEcho(heard, reply) {
+  const a = norm(heard).match(/[a-z0-9]{3,}/g) ?? [], b = new Set(norm(reply).match(/[a-z0-9]{3,}/g));
+  return a.length > 2 && a.filter((w) => b.has(w)).length / a.length > 0.75;
+}
+
+/** `ui.state(nome)`: ligando, ouvindo, pensando, falando. `ui.said(texto)` trata a fala e devolve quando respondeu. `ui.end(aviso)`: acabou. */
 export function startLive(ui) {
-  const pc = new RTCPeerConnection(), dc = pc.createDataChannel('oai-events'), sound = new Audio(), hearing = new Map();
-  let mic, over = false, active = false, again = false, playing = false, speaking = false, leaving = false, last = Date.now(), limit;
-  sound.autoplay = true;
-  const emit = (e) => { if (dc.readyState === 'open') dc.send(JSON.stringify(e)); };
-  const reply = () => { if (active) again = true; else { active = true; emit({ type: 'response.create' }); } };
+  const audio = new AudioContext(); // criado no toque do botão: o iPhone só deixa tocar som assim
+  let mic, over = false, source = null, thinking = false, talking = false, last = Date.now(), reply = '', turn = 0;
 
   function stop(notice = '') {
     if (over) return;
-    over = true;
-    clearInterval(watch); clearTimeout(limit); clearTimeout(opening);
+    over = true; turn++;
+    clearInterval(watch); hush();
     mic?.getTracks().forEach((t) => t.stop());
-    dc.close(); pc.close(); sound.srcObject = null;
+    audio.close().catch(() => {});
     ui.end(notice);
   }
-  const watch = setInterval(() => {
-    if (playing || speaking || active) last = Date.now();
+  function hush() { if (source) { source.onended = null; try { source.stop(); } catch { /* já parou */ } source = null; } }
+  const rest = () => { last = Date.now(); if (!over) ui.state('ouvindo'); };
+  const began = Date.now(), watch = setInterval(() => {
+    if (Date.now() - began > LONGEST) stop('A conversa chegou a 15 minutos. Toque para continuar em outra.');
+    else if (thinking || talking || source) last = Date.now();
     else if (Date.now() - last > IDLE) stop('Desliguei por silêncio. Toque para conversar de novo.');
-  }, 3000);
-  const opening = setTimeout(() => stop('A conversa ao vivo não conectou. Verifique a internet e tente de novo.'), 30_000);
+  }, 2000);
 
-  const spend = (body) => admin('/live/usage', 'POST', body).then((r) => { if (r.stop) stop('O limite de gasto com voz deste mês foi atingido.'); }).catch(() => {});
-
-  async function act({ name, call_id: id, arguments: args }) {
-    let output;
+  /** Fala com a voz da GPU. Termina quando o som acaba ou ela interrompe. */
+  async function say(text) {
+    const mine = turn;
     try {
-      if (name === 'encerrar_conversa') { leaving = true; output = 'Desligando.'; }
-      else if (/_preparados$/.test(name)) output = await ui.screen(name);
-      else {
-        const r = await admin('/live/tool', 'POST', { name, args: JSON.parse(args || '{}') });
-        if (r.actions.length) ui.actions(r.actions);
-        ({ output } = r);
-      }
-    } catch (e) { output = { erro: e.message }; }
-    emit({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: id, output: JSON.stringify(output) } });
+      const { audio: wav } = await admin('/live/speak', 'POST', { text: text.slice(0, 1500) });
+      const sound = await audio.decodeAudioData(Uint8Array.from(atob(wav), (c) => c.charCodeAt(0)).buffer);
+      if (over || mine !== turn) return;
+      hush(); reply = text;
+      source = audio.createBufferSource(); source.buffer = sound; source.connect(audio.destination);
+      ui.state('falando');
+      source.onended = () => { source = null; rest(); };
+      source.start();
+    } catch (e) { if (!over) console.warn('Voz:', e.message); }
   }
 
-  async function finished(r) {
-    active = false;
-    if (r.usage) spend({ usage: r.usage });
-    if (r.status === 'failed') { stop('A assistente parou de responder. Tente de novo em instantes.'); return; }
-    const calls = (r.output ?? []).filter((x) => x.type === 'function_call' && x.status === 'completed');
-    if (calls.length) {
-      ui.state('pensando');
-      for (const c of calls) await act(c);
-      if (over) return;
-      if (!leaving) { reply(); return; }
+  async function heard(blocks, during) {
+    talking = false;
+    if (!blocks || over) { if (!thinking && !source) rest(); return; }
+    const mine = ++turn;
+    thinking = true; ui.state('pensando');
+    try {
+      const { text } = await admin('/live/hear', 'POST', { audio: toWav(blocks, audio.sampleRate) });
+      if (over || mine !== turn) return;
+      if (text && !(during && isEcho(text, reply))) await ui.said(text);
+    } catch (e) { if (!over) ui.note(e.message); } finally {
+      if (mine === turn) { thinking = false; if (!source) rest(); }
     }
-    if (leaving) { if (!playing) stop(); return; }
-    if (again) { again = false; reply(); }
-    else if (!playing) ui.state('ouvindo');
   }
-
-  dc.onopen = () => { clearTimeout(opening); last = Date.now(); ui.state('ouvindo'); };
-  dc.onclose = () => stop('A conversa foi encerrada.');
-  dc.onmessage = ({ data }) => {
-    const e = JSON.parse(data);
-    switch (e.type) {
-      case 'input_audio_buffer.speech_started': speaking = true; ui.state('ouvindo'); break;
-      case 'input_audio_buffer.speech_stopped': speaking = false; last = Date.now(); break;
-      case 'input_audio_buffer.committed': hearing.set(e.item_id, ui.heard()); break;
-      case 'conversation.item.input_audio_transcription.completed':
-        hearing.get(e.item_id)?.(e.transcript?.trim() ?? ''); hearing.delete(e.item_id);
-        if (e.usage?.seconds) spend({ seconds: e.usage.seconds });
-        break;
-      case 'conversation.item.input_audio_transcription.failed': hearing.get(e.item_id)?.(''); hearing.delete(e.item_id); break;
-      case 'response.created': active = true; ui.state('pensando'); break;
-      case 'response.output_audio_transcript.done': if (e.transcript) ui.said(e.transcript); break;
-      case 'output_audio_buffer.started': playing = true; ui.state('falando'); break;
-      case 'output_audio_buffer.stopped': case 'output_audio_buffer.cleared':
-        playing = false; last = Date.now();
-        if (leaving && !active) stop(); else if (!active) ui.state('ouvindo');
-        break;
-      case 'response.done': finished(e.response); break;
-      case 'error': console.warn('Voz ao vivo:', e.error?.code, e.error?.message); break;
-      default:
-    }
-  };
-  pc.ontrack = (e) => { [sound.srcObject] = e.streams; sound.play().catch(() => {}); };
-  pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') stop('A conexão caiu. Toque para conversar de novo.'); };
 
   (async () => {
     ui.state('ligando');
@@ -96,20 +111,23 @@ export function startLive(ui) {
     } catch (e) { stop(e.name === 'NotAllowedError' ? 'Permita o uso do microfone para conversar.' : 'Não encontrei o microfone deste aparelho.'); return; }
     if (over) { mic.getTracks().forEach((t) => t.stop()); return; }
     try {
-      pc.addTrack(mic.getAudioTracks()[0], mic);
-      await pc.setLocalDescription(await pc.createOffer());
-      const { sdp, minutes } = await admin('/live', 'POST', { sdp: pc.localDescription.sdp });
+      await audio.resume();
+      await audio.audioWorklet.addModule(new URL('./captura.js', import.meta.url));
+      for (const until = Date.now() + 285_000; !(await admin('/live/wake', 'POST', {})).ready;) {
+        if (over) return;
+        if (Date.now() > until) throw new Error('A GPU demorou demais para ligar. Tente de novo.');
+        await new Promise((r) => { setTimeout(r, 1500); });
+        last = Date.now();
+      }
       if (over) return;
-      limit = setTimeout(() => stop('A conversa chegou ao tempo máximo. Toque para continuar em outra.'), minutes * 60_000 - 5000);
-      await pc.setRemoteDescription({ type: 'answer', sdp });
+      let during = false;
+      const ear = createEar(() => { talking = true; during = !!source; hush(); if (!thinking) ui.state('ouvindo'); }, (blocks) => heard(blocks, during));
+      const node = new AudioWorkletNode(audio, 'captura', { numberOfOutputs: 0 });
+      // Enquanto ela pensa, não escuta: um pedido por vez, sem atropelar o anterior.
+      node.port.onmessage = ({ data }) => { if (!over && !thinking) ear(data, !!source); };
+      audio.createMediaStreamSource(mic).connect(node);
+      rest();
     } catch (e) { stop(e.message); }
   })();
-
-  return {
-    stop,
-    /** Texto digitado durante a conversa. */
-    write(text) { last = Date.now(); emit({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } }); reply(); },
-    /** Conta o que ela fez tocando na tela, sem pedir resposta. */
-    tell(text) { emit({ type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text }] } }); },
-  };
+  return { stop, say };
 }

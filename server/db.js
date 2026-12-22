@@ -102,6 +102,9 @@ export function openDb(path) {
       id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL, client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
       services TEXT NOT NULL, size TEXT NOT NULL DEFAULT '', price_cents INTEGER, note TEXT NOT NULL DEFAULT '',
       valid_until TEXT NOT NULL, created TEXT NOT NULL, used TEXT);
+    -- Comandos que a profissional ensinou à assistente: a frase que ela diz e o que fazer.
+    CREATE TABLE IF NOT EXISTS learned (
+      id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, phrase TEXT NOT NULL, action TEXT NOT NULL, created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY);
   `);
 
