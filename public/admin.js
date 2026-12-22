@@ -125,7 +125,7 @@ const VIEWS = {
 
   async ajustes() {
     render($('#view'), html`<h1>Ajustes</h1><p class="empty">Carregando…</p>`);
-    const [cfg, mirror, bot] = await Promise.all([admin('/settings'), admin('/mirror'), admin('/attendant')]);
+    const [cfg, mirror, bot, server] = await Promise.all([admin('/settings'), admin('/mirror'), admin('/attendant'), api('/health')]);
     if (S.tab !== 'ajustes') return;
     const names = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
     const num = (name, label, v, lo, hi) => html`<label>${label} <input type="number" required name="${name}" value="${v}" min="${lo}" max="${hi}"></label>`;
@@ -167,7 +167,8 @@ const VIEWS = {
         <a class="secondary" href="${siteUrl('/api/admin/backup')}" download>Baixar cópia agora</a></section>`}
       <section><h2>Senha</h2><form id="pass"><div class="pair"><label>Senha atual <input type="password" name="current" required autocomplete="current-password"></label>
         <label>Nova senha <input type="password" name="next" required minlength="10" autocomplete="new-password"></label></div><button class="secondary">Trocar senha</button></form></section>
-      <div class="actions"><a class="secondary" href="${inApp ? './index.html?site' : './'}">Ver como cliente</a><button class="secondary" id="logout">Sair do painel</button></div>`);
+      <div class="actions"><a class="secondary" href="${inApp ? './index.html?site' : './'}">Ver como cliente</a><button class="secondary" id="logout">Sair do painel</button></div>
+      ${server.version && html`<p class="hint">Versão no servidor: ${server.version}</p>`}`);
     if (!inApp) setupPush($('#push'));
     maskPhone($('#cfg').elements.phone);
     $('#cfg').addEventListener('submit', (e) => {
