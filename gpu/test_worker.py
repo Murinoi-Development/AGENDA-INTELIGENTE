@@ -39,7 +39,7 @@ class Composicao(unittest.TestCase):
         nova = np.clip(cv2.warpAffine(nova, m, (w, h), borderMode=cv2.BORDER_REPLICATE).astype(int) + 12, 0, 255).astype(np.uint8)
         cg_m = cv2.warpAffine(cg, m, (w, h), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
         r, cabelo = c.compor(original, nova, co, cg_m)
-        rosto = c.erodir(co == c.ROSTO, 16)
+        rosto = c.erodir(co == c.ROSTO, 16) & ~c.acima_dos_olhos(co, 0.6)  # a testa pode mudar
         self.assertTrue(np.array_equal(r[rosto], original[rosto]))
         self.assertTrue(np.array_equal(r[540:, :80], original[540:, :80]))
         iou = (cabelo & (cg == c.CABELO)).sum() / (cabelo | (cg == c.CABELO)).sum()
@@ -55,6 +55,38 @@ class Composicao(unittest.TestCase):
         liso = np.full_like(original, 128)
         with self.assertRaises(c.RostoAlterado):
             c.compor(original, liso, co, np.roll(co, 80, 1))
+
+    def test_cor_fica_no_mesmo_lado_do_exemplo(self):
+        rgb, classes = cena(-40)
+        cabelo = classes == c.CABELO
+        ref = rgb.copy()
+        ref[:, :240][cabelo[:, :240]], ref[:, 240:][cabelo[:, 240:]] = (45, 32, 25), (205, 125, 45)
+        mapa = c.MapaCor(ref, cabelo, classes)
+        self.assertIn("left side of the fringe very dark brown", mapa.frase())
+        self.assertIn("right side of the fringe golden copper", mapa.frase())
+        # Outra pessoa, menor e fora do centro.
+        m = np.float32([[0.6, 0, 20], [0, 0.6, 90]])
+        foto = cv2.warpAffine(rgb, m, (480, 640), borderMode=cv2.BORDER_REPLICATE)
+        cl = cv2.warpAffine(classes, m, (480, 640), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
+        pintada = mapa.colorir(foto, cl == c.CABELO, cl)
+        self.assertLess(mapa.distancia(pintada, cl == c.CABELO, cl), mapa.distancia(foto, cl == c.CABELO, cl) / 2)
+        self.assertGreater(pintada[165, 190, 0], pintada[165, 130, 0] + 80)
+        self.assertTrue(np.array_equal(pintada[600:], foto[600:]))
+
+    def test_cor_sem_rosto_no_exemplo(self):
+        rgb, classes = cena(-40)
+        cabelo = classes == c.CABELO
+        ref = np.full_like(rgb, (205, 125, 45))
+        mapa = c.MapaCor(ref, cabelo, np.where(cabelo, c.CABELO, c.FUNDO))
+        self.assertLess(mapa.distancia(mapa.colorir(rgb, cabelo, classes), cabelo, classes), 5)
+
+    def test_brinco_nao_e_cabelo(self):
+        _, classes = cena(-40)
+        cabelo = classes == c.CABELO
+        com_brinco = cabelo.copy()
+        com_brinco[150:330, 128:134] = True
+        self.assertFalse(c.limpar_cabelo(com_brinco)[260:].any())
+        self.assertGreater(c.limpar_cabelo(cabelo).sum(), 0.97 * cabelo.sum())
 
     def test_apaga_o_rosto_do_exemplo(self):
         rgb, classes = cena()
@@ -76,7 +108,7 @@ class Fluxo(unittest.TestCase):
         h, w = rgb.shape[:2]
         if not rgb.any():
             return np.zeros((h, w), np.uint8)
-        loiro = rgb[..., 0].astype(int) - rgb[..., 2] > 100
+        loiro = (rgb[..., 0].astype(int) - rgb[..., 2] > 85) & (rgb[..., 0] > 110)
         mapa = self.ce if loiro.mean() > 0.03 else self.ca
         return cv2.resize(mapa, (w, h), interpolation=cv2.INTER_NEAREST)
 
@@ -92,11 +124,13 @@ class Fluxo(unittest.TestCase):
             if len(imagens) == 1:  # retirada: a primeira tentativa não tira nada
                 return cliente if semente == 0 else Image.fromarray(cena(-120, (90, 120, 150))[0]).resize(cliente.size)
             self.assertIn("Short copper hair.", instrucao)
+            if "new haircut" in instrucao:  # etapa da cor: recebe o corte já pintado
+                self.assertIn("golden", instrucao)
+                return cliente if semente else Image.fromarray(cena(40, (150, 60, 30))[0]).resize(cliente.size)
             self.assertIn("hair was removed", instrucao)
             if semente == 0:
                 return Image.new("RGB", cliente.size)  # versão estragada
-            tom = (150, 60, 30) if semente == 1 else (200, 150, 60)
-            return Image.fromarray(cena(40, tom)[0]).resize(cliente.size)
+            return Image.fromarray(cena(40, (150, 60, 30))[0]).resize(cliente.size)
 
         def segmentar(rgb):
             h, w = rgb.shape[:2]
@@ -109,12 +143,13 @@ class Fluxo(unittest.TestCase):
         with mock.patch.object(worker, "recorte_cabeca", inteiro):
             caso = worker.Caso(jpg(self.atual), jpg(self.exemplo), segmentar, self.motor(gerar), lambda a, b: 0.8)
             self.assertTrue(caso.sem_cabelo)
-            saida, notas = caso.criar("qualidade", versoes=3)
-        self.assertEqual(chamadas, [(1, 0, "rapido"), (1, 1, "rapido"), (2, 0, "qualidade"), (2, 1, "qualidade"), (2, 2, "qualidade")])
-        self.assertEqual(min(notas, key=lambda n: n["cor"])["versao"], 3)
+            saida, _ = caso.criar(versoes=2)
+        self.assertEqual(chamadas, [(1, 0, "rapido"), (1, 1, "rapido"), (2, 0, "rapido"), (2, 0, "qualidade"), (2, 1, "rapido"),
+                                    (2, 1, "qualidade"), (2, 0, "qualidade"), (2, 1, "qualidade")])
+        self.assertEqual(len(caso.cortes), 2)
         r = np.asarray(Image.open(io.BytesIO(saida)))
         self.assertEqual(r.shape, self.atual.shape)
-        self.assertGreater(r[100, 160, 0], 160)  # ficou loiro
+        self.assertGreater(r[95:105, 155:165, 0].mean(), 140)  # clareou: antes era 40
         base = np.asarray(Image.open(io.BytesIO(jpg(self.atual))))
         self.assertLess(np.abs(r[560:, :60].astype(int) - base[560:, :60]).mean(), 3)
 

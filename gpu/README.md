@@ -27,7 +27,7 @@ uvx --python 3.12 modal setup
 bash testar.sh
 ```
 
-Os resultados ficam em `gpu/resultados`. A comparação mostra exemplo, hoje, sem cabelo, modo rápido e modo qualidade. Para gastar menos, use `bash testar.sh rapido`. Neste teste, as fotos podem ficar guardadas na Modal por até 7 dias; use só foto sua ou de adulto que autorizou.
+Os resultados ficam em `gpu/resultados`. A comparação mostra exemplo, hoje e resultado; os arquivos `etapas` mostram todas as versões criadas. Neste teste, as fotos podem ficar guardadas na Modal por até 7 dias; use só foto sua ou de adulto que autorizou.
 
 ### Publicar
 
@@ -95,11 +95,12 @@ Se a GPU desligar, o espelho some sozinho para as clientes e a agenda segue norm
 1. A IA lê o exemplo e descreve corte, comprimento, franja, textura e cor. O comprimento também é medido na foto.
 2. O rosto do exemplo é desfocado antes de chegar ao gerador.
 3. O cabelo atual da cliente é retirado, para não influenciar o corte novo.
-4. O cabelo do exemplo é recriado em várias versões. As que alteram o rosto são descartadas, e fica a mais parecida em corte, comprimento e cor.
-5. Rosto, roupa e fundo voltam da foto real, com luz e posição ajustadas.
+4. O corte é recriado em várias versões. As que alteram o rosto são descartadas, e fica a mais parecida em forma e comprimento.
+5. A cor é acertada em uma etapa própria, com os tons medidos no exemplo: cada um no lugar certo da cabeça, como uma mecha clara de um lado só.
+6. Rosto, roupa e fundo voltam da foto real, com luz e posição ajustadas.
 
 - Modelo: Qwen-Image-Edit-2511 com acelerador Lightning, ambos Apache 2.0. A comparação usa DINOv2.
-- Ajustes por variável de ambiente: `MODO` (`qualidade`, o padrão, ou `rapido`) e `VERSOES`.
+- `VERSOES` define quantas versões são criadas em cada etapa (padrão: 3).
 - Antes de divulgar, teste com fotos autorizadas de pessoas com tons de pele e tipos de cabelo variados.
 
 ## Privacidade

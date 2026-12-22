@@ -14,8 +14,8 @@ import urllib.request
 import numpy as np
 from PIL import Image
 
-from composicao import (CABELO, FUNDO, ROSTO, RostoAlterado, compor, comprimento, diferenca_cor, dilatar, isolar_exemplo,
-                        limites, maior_parte, recorte_cabeca)
+from composicao import (CABELO, FUNDO, ROSTO, MapaCor, RostoAlterado, compor, comprimento, dilatar, isolar_exemplo,
+                        limites, limpar_cabelo, maior_parte, recorte_cabeca)
 
 URL = os.environ.get("AGENDA_URL", "").rstrip("/")
 CHAVE = os.environ.get("CHAVE_GPU", "")
@@ -23,8 +23,7 @@ MODELO = "Qwen/Qwen-Image-Edit-2511"  # Apache 2.0
 ACELERADOR = "lightx2v/Qwen-Image-Edit-2511-Lightning"
 ACELERADOR_ARQUIVO = "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"
 COMPARADOR = "facebook/dinov2-base"
-MODO = os.environ.get("MODO", "qualidade")
-VERSOES = int(os.environ.get("VERSOES", "4"))
+VERSOES = int(os.environ.get("VERSOES", "3"))
 SEGMENTADOR = os.environ.get("SEGMENTADOR", "segmentador.tflite")
 RETIRAR = (
     "Remove all the hair from the head of the person in Picture 1: completely bald, clean shaven smooth scalp with natural skin tone, natural head shape. "
@@ -36,15 +35,23 @@ OBSERVAR = (
     "In one compact English paragraph of at most 110 words, state: cut name; exact length at the fringe, sides, nape and crown, relative to eyebrows, ears, jaw and shoulders; "
     "layers and how the ends are cut; fringe shape and which side it falls to; parting; volume; texture (straight, wavy, curly or coily, sleek or choppy); "
     "then color: root color, base color, highlight color and exactly where the lighter and darker zones are. "
-    "Judge the natural hair color as it would look in neutral daylight, discounting colored light in the scene."
+    "Never flatten a multi-tone color into a single one: name each tone precisely, such as golden copper, honey blonde or dark brown."
 )
 APLICAR = (
     "Picture 1 is a photo of a client{estado}. Picture 2 is the hairstyle reference, with the face blurred on purpose. "
     "Put the hairstyle from Picture 2 on the client in Picture 1, copying it exactly: same haircut, same length at every point, same fringe, parting, layers, "
-    "volume and texture, same colors in the same places. {comprimento}{descricao}"
+    "volume and texture, same colors in the same places. {comprimento}Colors measured in Picture 2: {cor}. {descricao}"
     "The hair grows naturally from the client's own scalp and hairline and fits the head pose. Real human hair photographed with the same camera and light as Picture 1: "
     "thousands of fine irregular strands, soft matte natural sheen, a few flyaway hairs, soft roots, natural shadow on the skin. "
     "Keep the client's face, expression, skin texture, makeup, clothing, body, framing and background exactly unchanged. Real unretouched photograph."
+)
+COLORIR = (
+    "Picture 1 is a client with a new haircut. Picture 2 is the hair color reference, with the face blurred on purpose. "
+    "Recolor the hair in Picture 1 so each color sits in the same place as in Picture 2, including any lighter section on one side only. Colors measured in Picture 2: {cor}. "
+    "Keep a clear contrast between the lighter and the darker zones, with soft natural transitions, like the work of a master colorist. {descricao}"
+    "Keep the haircut, length, fringe and shape of the hair in Picture 1. Refine it into real human hair photographed with the same camera and light: "
+    "thousands of fine irregular strands, natural sheen, a few flyaway hairs, soft roots, natural shadow on the skin. "
+    "Keep the face, expression, skin texture, makeup, clothing, framing and background exactly unchanged. Real unretouched photograph."
 )
 EVITAR = (
     "wig, helmet hair, plastic shiny hair, thick clumped strands, painted hair, 3d render, illustration, oversaturated color, neon color, "
@@ -204,10 +211,13 @@ class Caso:
         classes = self.segmentar(foto)
         if not (classes == CABELO).any():
             raise FotoInadequada("Não encontramos o cabelo na foto de exemplo. Use uma em que ele apareça inteiro e de perto.")
-        self.ref, self.cabelo_ref = foto, maior_parte(classes == CABELO)
+        # Brincos e outros cabelos ao fundo viram fundo.
+        cabelo = limpar_cabelo(classes == CABELO)
+        classes = np.where(cabelo, CABELO, np.where(classes == CABELO, FUNDO, classes))
         self.guia = ajustar(Image.fromarray(isolar_exemplo(foto, classes)))
         self.so_cabelo_ref = isolar_exemplo(foto, classes, manter_cabeca=False)
         self.fim_ref = comprimento(classes)
+        self.cores = MapaCor(foto, cabelo, classes)
         self.descricao = self.motor.descrever(Image.fromarray(foto))
 
     def _ler_cliente(self, foto):
@@ -232,35 +242,66 @@ class Caso:
             self.partida, self.sem_cabelo = Image.fromarray(pronta), True
             return
 
-    def criar(self, modo=MODO, versoes=VERSOES):
-        """Cria versões e devolve a mais parecida com o exemplo, como JPEG, e as notas de cada uma."""
+    def _gerar(self, imagens, instrucao, semente, modo):
+        """Devolve a foto montada e a máscara do cabelo, ou None se o rosto tiver mudado."""
+        gerada = np.asarray(self.motor.gerar(imagens, instrucao, semente, modo).resize(self.trabalho.size, Image.LANCZOS))
+        try:
+            return compor(self.base, gerada, self.classes, self.segmentar(gerada))
+        except RostoAlterado as e:
+            print(f"versão descartada ({modo} {semente + 1}): {e}", flush=True)
+            return None
+
+    def _avaliar(self, foto, cabelo):
+        """Quanto a versão se parece com o exemplo em forma, cor e comprimento."""
+        mapa = np.where(cabelo, CABELO, np.where(self.classes == CABELO, FUNDO, self.classes))
+        fim = comprimento(mapa)
+        so_cabelo = isolar_exemplo(foto, np.where(cabelo, CABELO, FUNDO), manter_cabeca=False)
+        return {
+            "forma": round(self.comparar(so_cabelo, self.so_cabelo_ref), 3),
+            "cor": round(self.cores.distancia(foto, cabelo, self.classes), 1),
+            "comprimento": 0.0 if fim is None or self.fim_ref is None else round(abs(fim - self.fim_ref), 2),
+        }
+
+    def criar(self, versoes=VERSOES):
+        """Escolhe o melhor corte entre várias versões, acerta a cor e devolve JPEG e relatório."""
+        cor = self.cores.frase()
+        notas_exemplo = f"Hairdresser's notes on Picture 2: {self.descricao} " if self.descricao else ""
         instrucao = APLICAR.format(
             estado=", whose hair was removed to receive a new one" if self.sem_cabelo else ". Fully replace the current hair",
-            comprimento=frase_comprimento(self.fim_ref),
-            descricao=f"Hairdresser's notes on Picture 2: {self.descricao} " if self.descricao else "")
-        melhor, notas = None, []
-        # Se todas forem recusadas, tenta mais algumas antes de desistir.
-        for semente in range(versoes + 3):
-            if semente >= versoes and melhor:
+            comprimento=frase_comprimento(self.fim_ref), cor=cor, descricao=notas_exemplo)
+
+        # 1. Corte. O modo rápido segue melhor o desenho do exemplo; o completo faz fios mais naturais. Os dois concorrem.
+        self.cortes, relatorio = [], [f"cores medidas: {cor}"]
+        tentativas = [(s, m) for s in range(versoes) for m in ("rapido", "qualidade")] + [(s, "rapido") for s in range(versoes, versoes + 3)]
+        for i, (semente, modo) in enumerate(tentativas):
+            if i >= 2 * versoes and self.cortes:
                 break
-            gerada = np.asarray(self.motor.gerar([self.partida, self.guia], instrucao, semente, modo).resize(self.trabalho.size, Image.LANCZOS))
-            try:
-                final, cabelo = compor(self.base, gerada, self.classes, self.segmentar(gerada))
-            except RostoAlterado as e:
-                print(f"versão {semente + 1} descartada: {e}", flush=True)
-                continue
-            mapa = np.where(cabelo, CABELO, FUNDO)
-            forma = self.comparar(isolar_exemplo(final, mapa, manter_cabeca=False), self.so_cabelo_ref)
-            cor = diferenca_cor(final, cabelo, self.ref, self.cabelo_ref)
-            fim = comprimento(np.where(cabelo, CABELO, np.where(self.classes == CABELO, FUNDO, self.classes)))
-            erro = 0.0 if fim is None or self.fim_ref is None else abs(fim - self.fim_ref)
-            nota = forma - cor / 100 - 0.4 * min(erro, 1.5)
-            notas.append({"versao": semente + 1, "forma": round(forma, 2), "cor": round(cor, 1), "comprimento": round(erro, 2)})
-            if melhor is None or nota > melhor[0]:
-                melhor = nota, final
-        if melhor is None:
+            feita = self._gerar([self.partida, self.guia], instrucao, semente, modo)
+            if feita:
+                m = self._avaliar(*feita)
+                # A cor pesa pouco aqui: ela é acertada na próxima etapa.
+                self.cortes.append((m["forma"] - m["cor"] / 200 - 0.4 * min(m["comprimento"], 1.5), *feita, m))
+                relatorio.append(f"corte {len(self.cortes)} ({modo}): {m}")
+        if not self.cortes:
             raise FotoInadequada("Não conseguimos um resultado fiel com essa foto. Tire outra, de frente e com boa luz.")
-        return self._devolver(melhor[1]), notas
+        escolhido = max(range(len(self.cortes)), key=lambda i: self.cortes[i][0])
+        _, foto, cabelo, medidas = self.cortes[escolhido]
+        relatorio.append(f"corte escolhido: {escolhido + 1}")
+
+        # 2. Cor. Parte do corte já pintado com as cores medidas; o modelo transforma isso em fio natural.
+        pintada = Image.fromarray(self.cores.colorir(foto, cabelo, self.classes))
+        self.cores_criadas, final, menor = [], foto, medidas["cor"]
+        for semente in range(versoes):
+            feita = self._gerar([pintada, self.guia], COLORIR.format(cor=cor, descricao=notas_exemplo), semente, "qualidade")
+            if not feita:
+                continue
+            m = self._avaliar(*feita)
+            mesmo_corte = (feita[1] & cabelo).sum() / (feita[1] | cabelo).sum()
+            self.cores_criadas.append(feita[0])
+            relatorio.append(f"cor {len(self.cores_criadas)}: {m}, corte mantido {mesmo_corte:.2f}")
+            if mesmo_corte > 0.75 and m["cor"] < menor:
+                final, menor = feita[0], m["cor"]
+        return self._devolver(final), relatorio
 
     def _devolver(self, final):
         """Volta ao tamanho original; fora da área alterada, os pixels são os da foto real."""

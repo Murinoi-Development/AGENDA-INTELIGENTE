@@ -55,7 +55,7 @@ def lado_a_lado(*fotos):
 
 
 @app.function(image=imagem, gpu=GPU, volumes={"/modelos": modelos}, timeout=2400, scaledown_window=2, max_containers=1)
-def simular(atual, exemplo, modos):
+def simular(atual, exemplo):
     import io
 
     import PIL.Image
@@ -82,22 +82,27 @@ def simular(atual, exemplo, modos):
     caso.partida.save(partida, "JPEG", quality=92)
     avisos = [f"Leitura do exemplo: {caso.descricao or 'sem descrição'}", f"Comprimento medido no exemplo: {caso.fim_ref}",
               f"Cabelo atual retirado: {'sim' if caso.sem_cabelo else 'não'}"]
-    fotos, painel = {}, [exemplo, atual, partida.getvalue()]
-    for modo in modos:
-        try:
-            fotos[modo], notas = caso.criar(modo)
-            painel.append(fotos[modo])
-            avisos.append(f"{modo}: {notas}")
-        except worker.FotoInadequada as e:
-            avisos.append(f"{modo}: {e}")
-        marcar(modo)
-    return fotos | {"comparacao": lado_a_lado(*painel)}, avisos, tempos
+    try:
+        final, relatorio = caso.criar()
+    except worker.FotoInadequada as e:
+        return {}, avisos + [str(e)], tempos
+    marcar("criar")
+
+    def jpg(rgb):
+        saida = io.BytesIO()
+        PIL.Image.fromarray(rgb).save(saida, "JPEG", quality=92)
+        return saida.getvalue()
+
+    return {
+        "resultado": final,
+        "comparacao": lado_a_lado(exemplo, atual, final),
+        "etapas-corte": lado_a_lado(partida.getvalue(), *(jpg(c[1]) for c in caso.cortes)),
+        **({"etapas-cor": lado_a_lado(*(jpg(c) for c in caso.cores_criadas))} if caso.cores_criadas else {}),
+    }, avisos + relatorio, tempos
 
 
 @app.local_entrypoint()
-def main(exemplo: str, atual: str, modo: str = "ambos"):
-    if modo not in ("rapido", "qualidade", "ambos"):
-        raise SystemExit("Use --modo rapido, qualidade ou ambos.")
+def main(exemplo: str, atual: str):
     fotos = []
     for caminho in (exemplo, atual):
         arquivo = Path(caminho).expanduser()
@@ -110,8 +115,7 @@ def main(exemplo: str, atual: str, modo: str = "ambos"):
     print("Conferindo os modelos. Na primeira vez são dezenas de GB e demora.")
     baixar.remote()
     print("Ligando a GPU e criando as versões.")
-    modos = ["rapido", "qualidade"] if modo == "ambos" else [modo]
-    imagens, avisos, tempos = simular.remote(fotos[1], fotos[0], modos)
+    imagens, avisos, tempos = simular.remote(fotos[1], fotos[0])
     pasta = Path(__file__).resolve().parent / "resultados"
     pasta.mkdir(exist_ok=True)
     marca = time.strftime("%H%M%S")
@@ -120,4 +124,5 @@ def main(exemplo: str, atual: str, modo: str = "ambos"):
     print("\n".join(avisos))
     print(f"Segundos por etapa: {tempos}")
     if imagens:
-        print(f"Imagens em {pasta}. Na comparação: exemplo, hoje, sem cabelo, {', '.join(modos)}.")
+        (pasta / f"{marca}-relatorio.txt").write_text("\n".join([*avisos, str(tempos)]), encoding="utf-8")
+        print(f"Imagens em {pasta}. Na comparação: exemplo, hoje, resultado.")

@@ -57,7 +57,7 @@ def isolar_exemplo(rgb, classes, manter_cabeca=True):
     area = cabelo.copy()
     if manter_cabeca:
         a, b, c, d = limites(cabelo)
-        pele = np.isin(classes, (ROSTO, CORPO)) & dilatar(cabelo, max(3, (c - a) // 3))
+        pele = maior_parte(classes == ROSTO) | ((classes == CORPO) & dilatar(cabelo, max(3, (c - a) // 4)))
         if (classes == ROSTO).any():
             sigma = max(3.0, (c - a) / 8)
             m = pele.astype(np.float32)
@@ -71,10 +71,154 @@ def isolar_exemplo(rgb, classes, manter_cabeca=True):
     return np.clip(saida, 0, 255).astype(np.uint8)[max(0, y0 - m):y1 + m, max(0, x0 - m):x1 + m]
 
 
+def acima_dos_olhos(classes, altura):
+    """Faixa da foto acima do queixo por `altura` larguras de rosto."""
+    rosto = maior_parte(classes == ROSTO)
+    faixa = np.zeros(classes.shape, bool)
+    if rosto.any():
+        x0, _, x1, queixo = limites(rosto)
+        faixa[:max(0, int(queixo - altura * (x1 - x0)))] = True
+    return faixa
+
+
+def _lab(rgb):
+    return cv2.cvtColor(rgb.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
+
+
+TONS = {
+    "black": (22, 18, 18), "very dark brown": (48, 32, 25), "dark brown": (75, 50, 36), "chestnut brown": (105, 68, 45),
+    "light brown": (140, 100, 70), "ash brown": (120, 105, 92), "dark auburn": (92, 38, 24), "auburn red": (135, 55, 30),
+    "copper": (175, 85, 35), "golden copper": (200, 120, 45), "caramel": (180, 125, 75), "honey blonde": (208, 160, 95),
+    "golden blonde": (225, 185, 110), "beige blonde": (215, 190, 155), "platinum blonde": (238, 228, 208), "gray": (150, 150, 150),
+    "silver": (205, 208, 212), "burgundy": (95, 25, 40), "vivid red": (190, 30, 35), "pink": (230, 130, 170), "purple": (110, 60, 140),
+    "blue": (50, 85, 165), "green": (60, 130, 85),
+}
+
+
+def nome_cor(lab):
+    nomes = list(TONS)
+    tabela = _lab(np.array([[TONS[n] for n in nomes]], np.uint8))[0]
+    return nomes[int(np.argmin(np.linalg.norm((tabela - lab) * (0.7, 1, 1), axis=1)))]
+
+
+class MapaCor:
+    """Cores do exemplo e onde cada uma fica na cabeça (mecha de um lado, raiz, pontas)."""
+
+    PASSO = 40  # pontos do mapa por largura de rosto
+    X, Y = 2.5, (3.0, 2.5)  # alcance: para os lados, e acima e abaixo do queixo
+
+    def __init__(self, rgb, cabelo, classes):
+        lab = _lab(rgb)
+        fino = erodir(cabelo, 3)
+        fino = fino if fino.sum() > 200 else cabelo
+        self.media = np.median(lab[fino], axis=0)
+        ordem = lab[fino][np.argsort(lab[fino][:, 0], kind="stable")]
+        self.tons = np.array([np.median(p, axis=0) for p in np.array_split(ordem, 8)])  # do fio escuro ao claro
+        self.mapa = None
+        cabeca = _cabeca(classes)
+        if cabeca is None:
+            return
+        cx, queixo, largura = cabeca
+        lados, altos = int(2 * self.X * self.PASSO), int(sum(self.Y) * self.PASSO)
+        u, v = np.meshgrid(np.arange(lados) / self.PASSO - self.X, np.arange(altos) / self.PASSO - self.Y[0])
+        mx, my = (u * largura + cx).astype(np.float32), (v * largura + queixo).astype(np.float32)
+        peso = cv2.GaussianBlur(fino.astype(np.float32), (0, 0), largura / self.PASSO / 2)
+        cor = cv2.GaussianBlur(lab * fino[..., None].astype(np.float32), (0, 0), largura / self.PASSO / 2)
+        peso, cor = cv2.remap(peso, mx, my, cv2.INTER_LINEAR), cv2.remap(cor, mx, my, cv2.INTER_LINEAR)
+        self.coberto = peso > 0.5
+        if self.coberto.sum() < 100:
+            return
+        # Espalha as cores para onde o exemplo não tem cabelo, do detalhe local até a média geral.
+        mapa = np.broadcast_to(self.media, cor.shape).astype(np.float32).copy()
+        for sigma in (60, 25, 10, 4):
+            p, c = cv2.GaussianBlur(peso, (0, 0), sigma), cv2.GaussianBlur(cor, (0, 0), sigma)
+            k = np.clip(p / 0.15, 0, 1)[..., None]
+            mapa = mapa * (1 - k) + c / np.maximum(p, 1e-4)[..., None] * k
+        self.mapa = mapa
+
+    def na_foto(self, classes):
+        """O mapa levado à cabeça da cliente, ou None se não houver posição para comparar."""
+        cabeca = _cabeca(classes)
+        if self.mapa is None or cabeca is None:
+            return None
+        cx, queixo, largura = cabeca
+        y, x = np.mgrid[:classes.shape[0], :classes.shape[1]]
+        mx = (((x - cx) / largura + self.X) * self.PASSO).astype(np.float32)
+        my = (((y - queixo) / largura + self.Y[0]) * self.PASSO).astype(np.float32)
+        return cv2.remap(self.mapa, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+    def frase(self):
+        """Descreve em inglês a cor medida em cada região, da esquerda para a direita da imagem."""
+        if self.mapa is None:
+            return f"from {nome_cor(self.tons[1])} in the depths to {nome_cor(self.tons[-2])} on the lightest strands"
+        regioes = {"crown": (-0.4, 0.4, -2.2, -1.6), "left side of the fringe": (-0.5, -0.1, -1.6, -0.7), "right side of the fringe": (0.1, 0.5, -1.6, -0.7),
+                   "hair at the left edge": (-0.9, -0.5, -1.4, -0.3), "hair at the right edge": (0.5, 0.9, -1.4, -0.3), "lengths below the jaw": (-1.3, 1.3, 0.1, 2.4)}
+        partes = []
+        for nome, (x0, x1, y0, y1) in regioes.items():
+            corte = np.s_[int((y0 + self.Y[0]) * self.PASSO):int((y1 + self.Y[0]) * self.PASSO), int((x0 + self.X) * self.PASSO):int((x1 + self.X) * self.PASSO)]
+            if self.coberto[corte].mean() > 0.08:
+                partes.append(f"{nome} {nome_cor(np.median(self.mapa[corte][self.coberto[corte]], axis=0))}")
+        return ", ".join(partes) + f"; lightest strands {nome_cor(self.tons[-1])}, deepest shadows {nome_cor(self.tons[0])}"
+
+    def colorir(self, rgb, cabelo, classes):
+        """Pinta o cabelo com as cores do exemplo no lugar certo, mantendo o desenho dos fios."""
+        lab, alvo = _lab(rgb), self.na_foto(classes)
+        if alvo is None:
+            ordenado = np.sort(lab[..., 0][cabelo])
+            posicao = np.searchsorted(ordenado, lab[..., 0]) / len(ordenado)
+            novo = np.stack([np.interp(posicao, (np.arange(8) + 0.5) / 8, self.tons[:, i]) for i in range(3)], axis=-1)
+        else:
+            # Relevo proporcional à luz: ao clarear um cabelo escuro, os fios continuam visíveis.
+            media = _suave(lab, cabelo)[..., 0]
+            detalhe = (lab[..., 0] - media) * np.clip(alvo[..., 0] / np.maximum(media, 8), 0.7, 2.2)
+            novo = alvo.copy()
+            novo[..., 0] += detalhe
+            # Fios claros são um pouco mais saturados que as sombras, como em cabelo real.
+            novo[..., 1:] *= np.clip(1 + detalhe / 60, 0.6, 1.4)[..., None]
+        pintada = np.clip(cv2.cvtColor(novo.astype(np.float32), cv2.COLOR_LAB2RGB) * 255, 0, 255)
+        peso = cv2.GaussianBlur(cabelo.astype(np.float32), (0, 0), 2)[..., None]
+        return np.clip(pintada * peso + rgb * (1 - peso) + 0.5, 0, 255).astype(np.uint8)
+
+    def distancia(self, rgb, cabelo, classes):
+        """Diferença de cor, posição por posição, em unidades Lab. Claridade pesa menos: depende da luz da foto."""
+        lab, alvo = _lab(rgb), self.na_foto(classes)
+        if alvo is None:
+            fio = lab[cabelo][np.argsort(lab[cabelo][:, 0], kind="stable")]
+            dif = np.array([np.median(p, axis=0) for p in np.array_split(fio, 8)]) - self.tons
+        else:
+            dif = (_suave(lab, cabelo) - alvo)[cabelo]
+        return float(np.linalg.norm(dif * (0.5, 1, 1), axis=1).mean())
+
+
+def _cabeca(classes):
+    rosto = maior_parte(classes == ROSTO)
+    if rosto.mean() < 0.005:
+        return None
+    x0, _, x1, queixo = limites(rosto)
+    return (x0 + x1) / 2, queixo, x1 - x0
+
+
+def _suave(lab, cabelo):
+    """Cor local do cabelo, sem os fios e sem misturar pele ou fundo."""
+    m = cabelo.astype(np.float32)
+    sigma = max(3.0, np.sqrt(m.sum()) / 25)
+    return cv2.GaussianBlur(lab * m[..., None], (0, 0), sigma) / np.maximum(cv2.GaussianBlur(m, (0, 0), sigma), 1e-3)[..., None]
+
+
+def limpar_cabelo(cabelo):
+    """Tira da máscara apêndices finos e distantes, como brincos, e mantém as pontas do corte."""
+    cabelo = maior_parte(cabelo)
+    x0, _, x1, _ = limites(cabelo)
+    raio = max(2, int(0.045 * (x1 - x0)))
+    nucleo = erodir(cabelo, raio)
+    return cabelo & dilatar(maior_parte(nucleo), 2 * raio) if nucleo.any() else cabelo
+
+
 def comprimento(classes):
     """Onde o cabelo termina: distância até o queixo, em larguras de rosto. None se não der para medir."""
-    cabelo, rosto = maior_parte(classes == CABELO), classes == ROSTO
-    if not cabelo.any() or rosto.mean() < 0.005 or cabelo[-3:].any():  # sem rosto, ou cortado pela foto
+    rosto = classes == ROSTO
+    cabelo = limpar_cabelo(classes == CABELO) if (classes == CABELO).any() else classes == CABELO
+    if not cabelo.any() or rosto.mean() < 0.005 or (classes[-3:] == CABELO).any():  # sem rosto, ou cortado pela foto
         return None
     x0, _, x1, queixo = limites(maior_parte(rosto))
     linhas = np.where(cabelo)[0]
@@ -154,19 +298,12 @@ def compor(original, gerada, classes_o, classes_g, sem_cabelo=False):
     elif depois.mean() < 0.005:
         raise RostoAlterado("cabelo não encontrado na versão gerada")
     pele = erodir((classes_o == ROSTO) & ~depois, 2 * raio)
+    # Fios finos da franja antiga passam despercebidos na máscara: a testa vem da versão nova.
+    testa = acima_dos_olhos(classes_o, 0.72) & dilatar(classes_o == ROSTO, raio)
+    pele &= ~testa
     # Folga maior no cabelo antigo: fios soltos fora da máscara não podem sobrar.
-    muda = (dilatar(antes, 10 * raio) | dilatar(depois, 3 * raio)) & ~pele & erodir(valida, raio)
+    muda = (dilatar(antes, 10 * raio) | dilatar(depois, 3 * raio) | testa) & ~pele & erodir(valida, raio)
     peso = cv2.GaussianBlur(muda.astype(np.float32), (0, 0), raio)[..., None]
     peso[~valida] = 0
     saida = gerada * peso + original * (1 - peso)
     return np.clip(saida + 0.5, 0, 255).astype(np.uint8), depois
-
-
-def diferenca_cor(rgb_a, cabelo_a, rgb_b, cabelo_b):
-    """Distância de cor entre dois cabelos (tons escuros, médios e claros), em unidades Lab."""
-    def tons(rgb, m):
-        fino = erodir(m, 2)
-        lab = cv2.cvtColor(rgb.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)[fino if fino.sum() > 50 else m]
-        lab = lab[np.argsort(lab[:, 0])]
-        return np.array([p.mean(axis=0) for p in np.array_split(lab, 3)])
-    return float(np.linalg.norm(tons(rgb_a, cabelo_a) - tons(rgb_b, cabelo_b), axis=1).mean())
