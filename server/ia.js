@@ -3,6 +3,7 @@ const DAY_USD = { 'claude-opus-5-6': [4, 20, 0.2, 5], 'claude-haiku-5-5': [0.1, 
 const TTL = 45 * 60_000, MAX_TALKS = 300, MAX_TURNS = 40, MAX_STEPS = 6;
 
 export const MODELS = Object.keys(DAY_USD);
+DAY_USD.gratis = [0, 0, 0, 0];
 
 /** Chamada real, com a biblioteca oficial. Só é carregada quando há chave. */
 export function anthropic(apiKey, model) {
@@ -37,10 +38,11 @@ export function createBrain({ create, model, clock = Date.now, onUsage = () => {
   }
 
   /** Uma fala da pessoa até a resposta final. `note` leva o que muda a cada fala: hora e situação. */
-  async function say(c, text, note, run) {
+  async function say(c, text, note, run, check = () => null) {
     if (c.busy) throw Object.assign(new Error('Ainda estou respondendo a mensagem anterior.'), { status: 429 });
     c.busy = true;
     const start = c.messages.length;
+    let fixed = false;
     try {
       c.messages.push({ role: 'user', content: text }, { role: 'system', content: note });
       for (let step = 0; step < MAX_STEPS; step++) {
@@ -54,11 +56,15 @@ export function createBrain({ create, model, clock = Date.now, onUsage = () => {
         if (r.stop_reason !== 'tool_use' && r.stop_reason !== 'end_turn') throw new Error(`resposta interrompida: ${r.stop_reason}`);
         c.messages.push({ role: 'assistant', content: r.content });
         if (r.stop_reason === 'end_turn') {
-          c.turns++;
-          return r.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+          const reply = r.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim(), wrong = check(reply);
+          if (!wrong) { c.turns++; return reply; }
+          if (fixed) throw new Error(`resposta reprovada: ${wrong}`);
+          fixed = true;
+          c.messages.push({ role: 'user', content: `[Conferência automática, a pessoa não viu sua última resposta] ${wrong} Refaça a resposta para a pessoa, usando ferramentas se precisar, sem citar esta conferência.` });
+          continue;
         }
         c.messages.push({ role: 'user', content: r.content.filter((b) => b.type === 'tool_use').map((b) => {
-          try { return { type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(run(b.name, b.input) ?? { ok: true }) }; } catch (e) {
+          try { return { type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(run(b.name, fit(c.tools, b)) ?? { ok: true }) }; } catch (e) {
             if (!e.status) console.error('Ferramenta da IA:', e);
             return { type: 'tool_result', tool_use_id: b.id, is_error: true, content: e.status ? e.message : 'Não foi possível fazer isso agora.' };
           }
@@ -71,6 +77,39 @@ export function createBrain({ create, model, clock = Date.now, onUsage = () => {
     } finally { c.busy = false; }
   }
   return { open, say };
+}
+
+/** Confere e ajusta o que o modelo mandou. Modelos abertos erram o formato mais vezes. */
+function fit(tools, { name, input }) {
+  const t = tools.find((x) => x.name === name), bad = (m) => { throw Object.assign(new Error(m), { status: 400 }); };
+  if (!t) bad('Essa ferramenta não existe.');
+  const int = (v) => (typeof v === 'string' && /^-?\d+$/.test(v.trim()) ? Number(v) : v);
+  return Object.fromEntries(Object.entries(t.input_schema.properties).map(([k, p]) => {
+    const types = [p.type].flat();
+    let v = input?.[k];
+    if (v === undefined || v === '' || v === 'null') v = null;
+    if (v === null) return types.includes('null') ? [k, null] : p.type === 'string' ? [k, ''] : bad(`Falta o campo ${k}.`);
+    if (types.includes('integer')) { v = int(v); if (!Number.isInteger(v)) bad(`O campo ${k} deve ser um número inteiro.`); }
+    if (p.type === 'array') {
+      if (typeof v === 'string') v = v.replace(/[[\]\s]/g, '').split(',');
+      v = [v].flat().map(int); if (!v.length || !v.every(Number.isInteger)) bad(`O campo ${k} deve ter números de id.`);
+    }
+    if (types.includes('string')) v = String(v);
+    return [k, v];
+  }));
+}
+
+const cash = (s) => [...s.matchAll(/R\$\s?(\d[\d.]*(?:,\d{1,2})?)|(\d[\d.]*(?:,\d{1,2})?)\s*reais/gi)].map((m) => Math.round(Number((m[1] ?? m[2]).replace(/\.(?=\d{3})/g, '').replace(/\.$/, '').replace(',', '.')) * 100));
+const clocks = (s) => [...s.matchAll(/(?<!\d)([01]?\d|2[0-3])(?::([0-5]\d)|\s?h(?:oras?)?(?![a-zà-ú])\s?([0-5]\d)?)/gi)].map((m) => Number(m[1]) * 60 + Number(m[2] ?? m[3] ?? 0));
+/** Valores e horários da resposta precisam existir nos fatos, nas consultas ou na fala da pessoa. */
+export function invented(reply, c) {
+  const said = c.messages.filter((m) => m.role === 'user' && typeof m.content === 'string').map((m) => m.content).join('\n');
+  const known = [c.system, said, ...c.messages.filter((m) => m.role === 'user' && Array.isArray(m.content)).flatMap((m) => m.content.map((b) => b.content))].join('\n');
+  const money = new Set(cash(known)), times = new Set(clocks(known));
+  for (const [n] of said.matchAll(/\d+/g)) { const p = Number(n); if (p < 24) times.add(p * 60).add((p + 12) * 60); if (p < 1e6) money.add(p * 100); }
+  if (cash(reply).some((v) => !money.has(v))) return 'Você citou um valor que não está nas informações. Use só preços da lista ou de calcular_orcamento.';
+  if (clocks(reply).some((v) => v >= 360 && !times.has(v))) return 'Você citou um horário que não veio da agenda. Consulte os horários livres antes.';
+  return null;
 }
 
 /** Ferramenta com formato garantido: todo campo é obrigatório; o que pode faltar aceita null. */

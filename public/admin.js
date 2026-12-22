@@ -155,7 +155,7 @@ const VIEWS = {
         <button class="link" id="mirror-key">${mirror.hasKey ? 'Trocar a chave da GPU' : 'Criar chave da GPU'}</button></section>
       <section><h2>Atendente virtual</h2>
         <p>Conversa com as clientes no site e no app: marca, troca e cancela horários, informa preços e expediente. Para outras dúvidas, usa só o que você ensinar.</p>
-        <p class="hint">${bot.ai ? `Conversa com inteligência artificial ligada. Hoje: ${bot.usage.messages} ${bot.usage.messages === 1 ? 'mensagem' : 'mensagens'}. Gasto estimado neste mês: US$ ${bot.usage.month_usd.toFixed(2).replace('.', ',')}.` : 'Respondendo por regras fixas. Com a inteligência artificial ligada no servidor, ela conversa de forma natural e entende comandos livres.'}</p>
+        <p class="hint">${bot.ai ? `Conversa com inteligência artificial ligada. Hoje: ${bot.usage.messages} ${bot.usage.messages === 1 ? 'mensagem' : 'mensagens'}. ${bot.free ? `Cota grátis usada: ${Math.min(100, Math.round(bot.usage.units / bot.quota * 100))}%. Ela se renova às 21h; se acabar, a atendente segue pelas regras fixas, sem cobrança.` : `Gasto estimado neste mês: US$ ${bot.usage.month_usd.toFixed(2).replace('.', ',')}.`}` : 'Respondendo por regras fixas. Com a inteligência artificial ligada no servidor, ela conversa de forma natural e entende comandos livres.'}</p>
         <form id="bot"><label class="check"><input type="checkbox" name="enabled" ${bot.enabled && 'checked'}><span>Mostrar no agendamento</span></label>
           <label>Nome <input name="name" required maxlength="40" value="${bot.name}"></label>
           ${bot.ai && num('daily', 'Limite de mensagens com IA por dia', bot.daily, 0, 5000)}<button class="secondary fit">Salvar atendente</button></form>

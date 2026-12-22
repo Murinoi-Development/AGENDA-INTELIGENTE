@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { dailyBackup } from '../server/backup.js';
 import { openDb, ensureAdmin } from '../server/db.js';
 import { createApp } from '../server/app.js';
+import { cloudflare } from '../server/gratis.js';
 import { daySlots } from '../server/schedule.js';
 import { parseWhen, matches, resolveDate } from '../public/parse.js';
 import { findServices } from '../public/parse.js';
@@ -631,4 +632,77 @@ test('comando de voz sem IA: entende pedidos diretos', async (t) => {
   r = await say('Responde à Ana que pode trazer a filha');
   assert.equal(r.actions[0].data.text, 'Olá, Ana! Pode trazer a filha');
   assert.match((await say('blá blá')).reply, /Não entendi/);
+});
+
+/** Cloudflare de mentira: cada passo é a resposta de uma chamada. */
+function fakeCF(...steps) {
+  const seen = [];
+  const fetcher = async (url, o) => {
+    const body = JSON.parse(o.body); seen.push(body);
+    const s = steps.shift();
+    if (!s) throw new Error('sem roteiro');
+    if (s.status) return new Response(JSON.stringify(s.body ?? {}), { status: s.status });
+    const message = typeof s === 'string' ? { content: s } : { content: null, tool_calls: s.map(([name, args], i) => ({ id: `c${seen.length}${i}`, type: 'function', function: { name, arguments: JSON.stringify(args) } })) };
+    return new Response(JSON.stringify({ choices: [{ finish_reason: typeof s === 'string' ? 'stop' : 'tool_calls', message }], usage: { prompt_tokens: 3000, completion_tokens: 100 } }));
+  };
+  return { seen, steps, ai: { model: 'gratis', make: cloudflare({ account: 'x', token: 'y', fetcher }) } };
+}
+
+test('IA gratuita: corrige formato, barra preço e horário inventados e usa o modelo reserva', async (t) => {
+  const f = fakeCF(
+    'A avaliação custa R$ 80,00 e tenho às 10h!', // inventou: volta para corrigir
+    'A avaliação tem valor a combinar. Quer ver um horário?',
+    { status: 503 }, // primeiro modelo cai, o reserva assume
+    [['ver_horarios', { procedimentos: '[1]', a_partir_de: '2027-01-05', dias: '2' }]], // formato torto, aceito
+    'Tenho amanhã às 9h, pode ser?',
+    'Prontinho, já marquei para você!', // mentiu: volta
+    [['preparar_agendamento', { procedimentos: [1], inicio: '2027-01-05T09:00', nome: 'Ana' }]],
+    'Confere para mim?');
+  const { call, login } = await start(t, { ai: f.ai });
+  const admin = await login();
+  let state = {}, chat;
+  const say = async (text) => { const r = (await call('POST', '/api/chat', { text, state, chat })).data; ({ state } = r); chat = r.chat ?? chat; return r; };
+  assert.deepEqual((await say('quanto custa a avaliação?')).messages, ['A avaliação tem valor a combinar. Quer ver um horário?']);
+  assert.deepEqual((await say('tem amanhã?')).messages, ['Tenho amanhã às 9h, pode ser?']);
+  assert.notEqual(f.seen[2].model, f.seen[3].model);
+  const r = await say('pode, sou a Ana, 35 99999-0001');
+  assert.equal(r.messages[0], 'Confere para mim?');
+  assert.equal(r.state.start, '2027-01-05T09:00');
+  assert.equal(f.steps.length, 0);
+  // Formato aceito por modelos abertos: sistema só no começo, sem tipos nulos, sem telefone.
+  for (const b of f.seen) {
+    assert.deepEqual(b.messages.map((m) => m.role === 'system'), b.messages.map((_, i) => i === 0));
+    assert.ok(!/"null"|99999/.test(JSON.stringify([b.tools, b.messages])));
+  }
+  const bot = (await admin('GET', '/attendant')).data;
+  assert.ok(bot.free && bot.usage.units > 100 && bot.usage.month_usd === 0);
+});
+
+test('IA gratuita: ao acabar a cota, para de chamar e segue pelas regras até renovar', async (t) => {
+  const f = fakeCF({ status: 429, body: { errors: [{ code: 3036, message: 'You have used up your daily free allocation' }] } }, 'Oi! Como posso ajudar?');
+  let now = NOW;
+  const { call } = await start(t, { ai: f.ai, now: () => now });
+  const say = async () => (await call('POST', '/api/chat', { text: 'quanto custa a avaliação?', state: {} })).data.messages[0];
+  assert.match(await say(), /valor a combinar/);
+  assert.match(await say(), /valor a combinar/);
+  assert.equal(f.seen.length, 1);
+  now = new Date('2027-01-05T00:01:00Z');
+  assert.equal(await say(), 'Oi! Como posso ajudar?');
+});
+
+test('comando de voz: responde dúvida de cliente, muda preço e confirma horário', async (t) => {
+  const f = fakeCF([['anotar_duvida', { pergunta: 'Tem estacionamento?' }]], 'Essa eu deixei anotada para a equipe!',
+    [['ver_pendencias', {}]], 'Já anotei tudo!', // disse que fez sem fazer: volta
+    [['ensinar', { fato: 'Há estacionamento na rua.', duvida_id: 1 }], ['mudar_preco', { procedimento_id: 1, valor_centavos: '15000' }], ['confirmar_horario', { atendimento_id: 1 }]], 'Preparei os três.');
+  const { call, login } = await start(t, { ai: f.ai });
+  const admin = await login();
+  await call('POST', '/api/appointments', booking());
+  await call('POST', '/api/chat', { text: 'tem estacionamento?', state: {} });
+  const r = (await admin('POST', '/command', { text: 'responde a dúvida do estacionamento, tem na rua, muda a avaliação pra 150 e confirma a Ana' })).data;
+  assert.deepEqual(r.actions.map((a) => a.kind), ['teach', 'price', 'confirm']);
+  for (const a of r.actions) assert.equal((await admin('POST', '/command/run', { kind: a.kind, data: a.data })).status, 200);
+  const radar = (await admin('GET', '/radar')).data;
+  assert.equal(radar.questions.length, 0);
+  assert.equal((await call('GET', '/api/info')).data.services[0].price_cents, 15000);
+  assert.equal((await admin('GET', '/agenda?from=2027-01-05&to=2027-01-05')).data.appointments[0].status, 'confirmed');
 });

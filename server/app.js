@@ -10,6 +10,7 @@ import { talk } from './atendente.js';
 import { converse } from './conversa.js';
 import { command } from './comando.js';
 import { createBrain } from './ia.js';
+import { CLIENTS, DAILY } from './gratis.js';
 import { norm } from '../public/parse.js';
 import { METHODS, quote } from '../public/pricing.js';
 import * as T from './time.js';
@@ -318,14 +319,14 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   }
   // ---------- inteligência artificial (opcional) ----------
   function aiUsage() {
-    const u = setting('ai_usage'), day = today(), month = day.slice(0, 7);
-    return { day, messages: u.day === day ? u.messages : 0, usd: u.day === day ? u.usd : 0, month, month_usd: u.month === month ? u.month_usd : 0 };
+    const u = setting('ai_usage'), day = today(), month = day.slice(0, 7), utc = now().toISOString().slice(0, 10); // a cota grátis zera em UTC
+    return { utc, units: u.utc === utc ? u.units : 0, day, messages: u.day === day ? u.messages : 0, usd: u.day === day ? u.usd : 0, month, month_usd: u.month === month ? u.month_usd : 0 };
   }
-  const brain = ai && createBrain({ ...ai, clock: () => now().getTime(), onUsage: (usd) => { const u = aiUsage(); save('ai_usage', { ...u, usd: u.usd + usd, month_usd: u.month_usd + usd }); } });
+  const brain = ai && createBrain({ ...ai, ...(ai.make && { create: ai.make({ used: () => aiUsage().units, add: (n) => { const u = aiUsage(); save('ai_usage', { ...u, units: u.units + n }); } }) }), clock: () => now().getTime(), onUsage: (usd) => { const u = aiUsage(); save('ai_usage', { ...u, usd: u.usd + usd, month_usd: u.month_usd + usd }); } });
   /** Tenta com a IA; se ela faltar, atrasar ou passar do limite do dia, as regras fixas respondem. */
   async function withBrain(fn, capped) {
     const u = aiUsage();
-    if (!brain || (capped && u.messages >= (setting('attendant').daily ?? 300))) return fn(null);
+    if (!brain || (capped && u.messages >= (setting('attendant').daily ?? 300)) || (ai.make && u.units >= (capped ? CLIENTS : DAILY))) return fn(null);
     const counted = { ...brain, say: (...a) => { if (capped) { const n = aiUsage(); save('ai_usage', { ...n, messages: n.messages + 1 }); } return brain.say(...a); } };
     try { return await fn(counted); } catch (e) {
       if (e instanceof HttpError || e.status === 429 && !e.headers) throw e;
@@ -372,7 +373,8 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     const job = () => { const j = plan(d); if (d.price_cents != null) j.price_cents = int(d.price_cents, 0, 1e8, 'valor'); return j; };
     if (kind === 'teach') {
       const fact = text(d.fact, 300, 'o que ensinar');
-      return card('Ensinar à atendente', [fact], { fact });
+      const q = d.question_id != null ? get('SELECT id, text FROM questions WHERE id = ?', d.question_id) || fail(404, 'Dúvida não encontrada. Veja as pendências de novo.') : null;
+      return card('Ensinar à atendente', [...(q ? [`Dúvida: ${q.text}`] : []), fact], { fact, ...(q && { question_id: q.id }) });
     }
     if (kind === 'forget') {
       if (!(setting('attendant').facts ?? []).includes(d.fact)) fail(404, 'Não encontrei esse fato entre os ensinados.');
@@ -392,6 +394,15 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
       if (!T.isLocal(d.start)) fail(400, 'Diga o dia e a hora.');
       assertFree(d.start, T.addMinutes(d.start, minutes(a)), a.id);
       return card('Remarcar', [a.name, a.service, `De ${when(a.start)}`, `Para ${when(d.start)}`], { id: a.id, start: d.start });
+    }
+    if (kind === 'confirm') {
+      const a = apptById(d.id);
+      if (a.status !== 'scheduled') fail(409, 'Esse atendimento não está a confirmar.');
+      return card('Confirmar horário', [a.name, a.service, when(a.start)], { id: a.id });
+    }
+    if (kind === 'price') {
+      const x = service(d.service_id), cents = int(d.price_cents, 100, 1e8, 'preço');
+      return card('Mudar preço', [x.name, `De ${money(x.price_cents)}`, `Para ${money(cents)}`], { service_id: x.id, price_cents: cents });
     }
     if (kind === 'quote') {
       const c = person(d), j = job(), days = int(d.days ?? 7, 1, 90, 'validade'), note = text(d.note, 300);
@@ -415,6 +426,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     switch (body.kind) {
       case 'teach': {
         if (known.length >= 120) fail(409, 'A atendente já guarda 120 fatos. Apague algum em Ajustes.');
+        if (data.question_id) run('DELETE FROM questions WHERE id = ?', data.question_id);
         if (!known.includes(data.fact)) save('attendant', { ...attendant, facts: [...known, data.fact] });
         return { done: 'Aprendido.' };
       }
@@ -425,6 +437,12 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
         const a = apptById(insertAppointment({ job, client: c.id ? c : clientFor(c.name, c.phone), name: c.name, start: data.start, status: 'confirmed', origin: 'painel', note: '' }).id);
         return { done: 'Agendado.', whatsapp: { phone: a.phone, kind: 'booked', name: a.name, service: a.service, start: a.start, token: a.token } };
       }
+      case 'confirm': {
+        run(`UPDATE appointments SET status = 'confirmed' WHERE id = ?`, data.id);
+        const a = apptById(data.id);
+        return { done: 'Confirmado.', whatsapp: { phone: a.phone, kind: 'booked', name: a.name, service: a.service, start: a.start, token: a.token } };
+      }
+      case 'price': run('UPDATE services SET price_cents = ? WHERE id = ?', data.price_cents, data.service_id); return { done: 'Preço atualizado.' };
       case 'move': {
         const a = apptById(data.id);
         run('UPDATE appointments SET start = ?, end = ? WHERE id = ?', data.start, T.addMinutes(data.start, minutes(a)), a.id);
@@ -466,14 +484,14 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
         return { recebido_reais: r.v / 100, taxas_reais: r.t / 100, atendimentos_pagos: r.n,
           a_receber_reais: get(`SELECT COALESCE(SUM(a.price_cents - (SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE appointment_id = a.id)),0) AS n FROM appointments a WHERE a.status = 'done' AND a.price_cents > 0`).n / 100 };
       },
-      pending: () => ({ recados: all('SELECT id AS recado_id, name AS nome, text AS recado, at AS quando FROM messages ORDER BY id LIMIT 20'), duvidas: all('SELECT text AS pergunta, times AS vezes FROM questions ORDER BY times DESC LIMIT 15'),
+      pending: () => ({ recados: all('SELECT id AS recado_id, name AS nome, text AS recado, at AS quando FROM messages ORDER BY id LIMIT 20'), duvidas: all('SELECT id AS duvida_id, text AS pergunta, times AS vezes FROM questions ORDER BY times DESC LIMIT 15'),
         a_confirmar: get(`SELECT COUNT(*) AS n FROM appointments WHERE status = 'scheduled' AND start >= ?`, localNow()).n }),
     };
     const said = text(body.text, 1000, 'comando');
     return withBrain((b) => command({ text: said, chat: text(body.chat, 40) }, desk, b), false);
   });
   adminRoute('DELETE', '/messages/:id', ({ params }) => { run('DELETE FROM messages WHERE id = ?', params.id); return { ok: true }; });
-  adminRoute('GET', '/attendant', () => ({ facts: [], daily: 300, ...setting('attendant'), ai: !!ai, usage: aiUsage() }));
+  adminRoute('GET', '/attendant', () => ({ facts: [], daily: 300, ...setting('attendant'), ai: !!ai, free: !!ai?.make, quota: DAILY, usage: aiUsage() }));
   adminRoute('PUT', '/attendant', ({ body }) => {
     if (!Array.isArray(body.faq) || body.faq.length > 60) fail(400, 'Confira as respostas.');
     const old = setting('attendant'), facts = body.facts ?? old.facts ?? [];

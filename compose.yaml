@@ -13,6 +13,8 @@ services:
       BASE_PATH: ${BASE_PATH:-}
       # Atendente com IA (opcional): ligue com deploy/ligar-ia.sh
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CF_CONTA: ${CF_CONTA:-}
+      CF_TOKEN: ${CF_TOKEN:-}
       IA_MODELO: ${IA_MODELO:-}
       # Espelho de IA na Modal (opcional): veja gpu/README.md
       MODAL_URL: ${MODAL_URL:-}
