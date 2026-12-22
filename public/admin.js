@@ -199,7 +199,7 @@ const VIEWS = {
     $$('[data-faq]').forEach((b) => { b.onclick = () => faqDialog({ index: +b.dataset.faq }); });
     $$('[data-idea]').forEach((b) => { b.onclick = () => faqDialog({ phrases: IDEAS[+b.dataset.idea] }); });
     $('#mirror-key').onclick = (e) => {
-      if (mirror.hasKey && !confirm('A GPU atual vai desconectar até receber a nova chave. Continuar?')) return;
+      if (mirror.hasKey && !confirm('O espelho já está ligado. Se criar outra chave, ele para até você rodar o ligar.sh de novo no Mac. Continuar?')) return;
       busy(e.target, async () => {
         const { key } = await admin('/mirror/key', 'POST', {});
         mirror.hasKey = true;

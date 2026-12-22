@@ -46,7 +46,7 @@ bash deploy/ligar-espelho.sh
 
 4. Em **Ajustes > Espelho de IA**, escolha o limite por dia e marque "Mostrar o espelho no agendamento".
 
-As chaves não aparecem na tela nem no histórico do terminal. Para trocar tudo, repita os passos.
+As chaves não aparecem na tela nem no histórico do terminal. Cada chave nova do painel cancela a anterior; se trocar, rode `bash ligar.sh https://agenda.seudominio.com.br chave`. Para trocar tudo, repita os passos.
 
 Defina também um limite de gasto na sua conta da Modal. Para ver o que aconteceu: `uvx --python 3.12 modal app logs espelho-agenda`.
 

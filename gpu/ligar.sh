@@ -2,6 +2,7 @@
 # Publica o espelho na Modal e deixa pronto, na área de transferência, o código que o VPS precisa.
 # Uso, no Mac: bash ligar.sh https://seusite.com/agenda
 # Se já publicou e só falta o código do VPS: bash ligar.sh https://seusite.com/agenda continuar
+# Se trocou a chave da GPU no painel: bash ligar.sh https://seusite.com/agenda chave
 set -euo pipefail
 cd "$(dirname "$0")"
 URL=${1:-}; URL=${URL%/}
@@ -21,8 +22,12 @@ if [ "${2:-}" != continuar ]; then
   printf '{"AGENDA_URL":"%s","CHAVE_GPU":"%s"}' "$URL" "$CHAVE" > "$tmp/segredo.json"
   modal secret create espelho-agenda --from-json "$tmp/segredo.json" --force >/dev/null
   echo "Conferindo os modelos (rápido se você já fez o teste) e publicando."
-  modal run modal_app.py::baixar
+  [ "${2:-}" = chave ] || modal run modal_app.py::baixar
   modal deploy modal_app.py
+  if [ "${2:-}" = chave ]; then
+    echo; echo "Pronto: a GPU já usa a chave nova. Não precisa mexer no VPS nem criar outra chave no painel."
+    exit 0
+  fi
 fi
 
 cat > "$tmp/codigo.py" <<'P'
