@@ -20,11 +20,13 @@ app = modal.App("voz-agenda")
 imagem = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("ca-certificates", "curl", "zstd")
-    .run_commands(f"curl -fsSLo /tmp/o.tar.zst {OLLAMA} && echo '{SOMA}  /tmp/o.tar.zst' | sha256sum -c && tar --zstd -xf /tmp/o.tar.zst -C /usr && rm /tmp/o.tar.zst")
+    .run_commands(f"curl -fsSLo /tmp/o.tar.zst {OLLAMA} && echo '{SOMA}  /tmp/o.tar.zst' | sha256sum -c && tar --zstd -xf /tmp/o.tar.zst -C /usr && rm /tmp/o.tar.zst",
+                  # A versão cuda_v13 só traz código a compilar: na B200 isso custava uns 45 s a cada partida. A cuda_v12 já vem pronta para ela.
+                  "test -d /usr/lib/ollama/cuda_v12 && rm -rf /usr/lib/ollama/cuda_v13 /usr/lib/ollama/vulkan")
     .pip_install_from_requirements("requirements-voz.txt")
     .run_commands("pip install --no-cache-dir --no-deps kokoro==0.9.4")  # só o modelo; veja Boca em voz.py
     # Os modelos vão dentro da imagem: nada para baixar na hora de conversar.
-    .env({"OLLAMA_MODELS": "/cerebro", "CEREBRO": CEREBRO, "OUVIDO": "/ouvido", "BOCA": "/voz", "LINHAS": str(NUCLEOS), "PLACA": GPU, "PYTHONUNBUFFERED": "1", "CEREBRO_LOCAL": "/tmp/cerebro", "OUVIDO_LOCAL": "/tmp/ouvido",
+    .env({"OLLAMA_MODELS": "/cerebro", "OLLAMA_LLM_LIBRARY": "cuda_v12", "CEREBRO": CEREBRO, "OUVIDO": "/ouvido", "BOCA": "/voz", "LINHAS": str(NUCLEOS), "PLACA": GPU, "PYTHONUNBUFFERED": "1", "CEREBRO_LOCAL": "/tmp/cerebro", "OUVIDO_LOCAL": "/tmp/ouvido",
           # O ouvido usa CUDA 12; o PyTorch, da boca, acha sozinho o CUDA 13 que instalou.
           "LD_LIBRARY_PATH": f"{BIBLIOTECAS}/cublas/lib"})
     .run_commands(
