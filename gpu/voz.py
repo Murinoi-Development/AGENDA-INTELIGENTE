@@ -76,6 +76,20 @@ def ligar_ollama():
     raise RuntimeError("O Ollama não abriu.")
 
 
+def trazer_ouvido():
+    if not os.environ.get("OUVIDO_LOCAL"):
+        return OUVIDO
+    trazer(OUVIDO, os.environ["OUVIDO_LOCAL"], linhas=8)
+    return os.environ["OUVIDO_LOCAL"]
+
+
+def nome_da_placa():
+    try:
+        return subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 def fim_do_registro(linhas=25):
     try:
         with open(REGISTRO, errors="replace") as f:
@@ -163,29 +177,52 @@ def abrir_boca(na_placa=False):
 
 class Motor:
     def __init__(self, dispositivo="cuda"):
-        from faster_whisper import WhisperModel
+        from concurrent.futures import ThreadPoolExecutor
+
         inicio = time.monotonic()
+        self.na_placa, self.vez = dispositivo == "cuda", threading.Lock()
 
-        def passo(nome):
-            nonlocal inicio
+        def parte(nome, montar):
+            pronto = montar()
             aviso(f"{nome}: pronto em {time.monotonic() - inicio:.0f} s")
-            inicio = time.monotonic()
+            return pronto
 
-        self.na_placa = dispositivo == "cuda"
-        self.vez = threading.Lock()
-        self.boca, self.onde = abrir_boca(self.na_placa)
-        passo(f"Boca ({self.onde})")
-        self.ouvido = WhisperModel(OUVIDO, device=dispositivo, compute_type="float16" if self.na_placa else "int8")
+        def montar_boca():
+            self.boca, self.onde = abrir_boca(self.na_placa)
+
+        def montar_ouvido():
+            from faster_whisper import WhisperModel
+
+            self.ouvido = WhisperModel(trazer_ouvido(), device=dispositivo, compute_type="float16" if self.na_placa else "int8")
+            self.ouvir(silencio())
+
+        def montar_cerebro():
+            try:
+                ligar_ollama()
+                # A primeira chamada carrega o modelo na placa; melhor agora do que na primeira pergunta.
+                self.pensar({"messages": [{"role": "user", "content": "Diga oi."}], "max_tokens": 5}, espera=240)
+            except Exception:
+                aviso("O cérebro não ligou. Registro do Ollama:\n" + fim_do_registro())
+                raise
+
+        # As três partes ligam ao mesmo tempo: a espera é a da mais demorada, não a soma.
+        with ThreadPoolExecutor(3) as grupo:
+            partes = [grupo.submit(parte, *p) for p in (("Cérebro", montar_cerebro), ("Boca", montar_boca), ("Ouvido", montar_ouvido))]
+            for p in partes:
+                p.result()
         self.ouvir(self.falar("Tudo pronto."))
-        passo("Ouvido")
+        self.partida = round(time.monotonic() - inicio)
+        self.placa = nome_da_placa() if self.na_placa else ""
+        aviso(f"Partida: {self.partida} s, fala {self.onde}")
+
+    def resumo(self):
+        """O que o painel mostra em Ajustes."""
         try:
-            ligar_ollama()
-            # A primeira chamada carrega o modelo na placa; melhor agora do que na primeira pergunta.
-            self.pensar({"messages": [{"role": "user", "content": "Diga oi."}], "max_tokens": 5}, espera=240)
-        except Exception:
-            aviso("O cérebro não ligou. Registro do Ollama:\n" + fim_do_registro())
-            raise
-        passo("Cérebro")
+            uso = httpx.get(f"{OLLAMA}/api/ps", timeout=5).json()["models"][0]
+            cerebro = uso["size_vram"] >= uso["size"] * 0.95
+        except (httpx.HTTPError, LookupError):
+            cerebro = False
+        return {"placa": self.placa, "partida": self.partida, "na_placa": {"cérebro": cerebro, "ouvido": self.na_placa, "fala": self.onde == "na placa"}}
 
     def pensar(self, corpo, espera=55):
         r = httpx.post(f"{OLLAMA}/v1/chat/completions", json={**corpo, "model": CEREBRO, "stream": False}, timeout=espera)
@@ -212,10 +249,11 @@ def criar_api(motor):
     from fastapi import Body, FastAPI, HTTPException
 
     api, trava = FastAPI(docs_url=None, redoc_url=None, openapi_url=None), threading.Lock()
+    resumo = motor.resumo()
 
     @api.post("/pronto")
     def pronto():
-        return {"ok": True}
+        return {"ok": True, **resumo}
 
     @api.post("/pensar")
     def pensar(corpo: dict = Body()):
@@ -269,8 +307,7 @@ def provar(motor):
             break
     conferir("cérebro", certo, f"tentativa {tentativa}, {chamadas[0]['function']['name'] if chamadas else fala.get('content')}"[:200])
     if motor.na_placa:
-        placa = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
-        conferir("placa", os.environ.get("PLACA", "") in placa, placa or "nvidia-smi não respondeu")
+        conferir("placa", bool(motor.placa) and os.environ.get("PLACA", "") in motor.placa, motor.placa or "nvidia-smi não respondeu")
         uso = httpx.get(f"{OLLAMA}/api/ps").json()["models"][0]
         conferir("cérebro inteiro na placa", uso["size_vram"] >= uso["size"] * 0.95, f"{uso['size_vram'] / 1e9:.1f} de {uso['size'] / 1e9:.1f} GB")
     return relatorio

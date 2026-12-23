@@ -849,3 +849,18 @@ test('voz na GPU: se ela reinicia no meio, avisa e volta a ficar pronta', async 
   assert.equal((await admin('POST', '/live/wake', {})).data.ready, true);
   assert.equal((await admin('POST', '/live/hear', { audio })).data.text, 'marca a Ana amanhã');
 });
+
+test('voz na GPU: o painel mostra a placa em uso e o último teste', async (t) => {
+  let report = null;
+  const f = fakeGpu([]), gpu = f.make({ fetcher: async () => Response.json({ ok: true, placa: 'NVIDIA B200', partida: 31, na_placa: { cérebro: true, ouvido: true, fala: false } }) });
+  const { call, login } = await start(t, { gpu, voiceReport: () => { if (!report) throw new Error('sem arquivo'); return report; } }), admin = await login();
+  assert.deepEqual((await admin('GET', '/attendant')).data.voice, { last: null, test: null });
+  await admin('POST', '/live/wake', {}); await new Promise((ok) => { setTimeout(ok, 20); });
+  report = { passed: true, at: '2027-01-04T04:26:27Z', lines: ['ok    boca (0.0 s): 3.8 s de fala, na placa', 'ok    placa (0.0 s): NVIDIA B200', 'ok    cérebro inteiro na placa (0.0 s): 5.4 de 5.4 GB'] };
+  const { voice } = (await admin('GET', '/attendant')).data;
+  assert.deepEqual(voice.last, { at: '2027-01-04T08:00', card: 'NVIDIA B200', seconds: 31, on: { cérebro: true, ouvido: true, fala: false } });
+  assert.deepEqual(voice.test, { passed: true, at: '2027-01-04T01:26', card: 'NVIDIA B200' });
+  report = { passed: false, at: '2027-01-04T04:26:27Z', lines: ['ok    ouvido (1 s): oi', 'FALHA boca (2.0 s): no processador'] };
+  const h = (await call('GET', '/api/health')).data;
+  assert.equal(h.voice.test.reason, 'boca (2.0 s): no processador'); assert.equal(JSON.stringify(h).match(/"ok":true/g).length, 1); // atualizar.sh procura esse texto
+});

@@ -39,11 +39,17 @@ if [ ! -s .gpu/modal.toml ]; then
   [ -s .gpu/modal.toml ] || { echo "A Modal não foi autorizada. Rode de novo."; exit 1; }
 fi
 
+# Conta à agenda como foi o teste, para aparecer em Ajustes. Se não der, o resto segue igual.
+registrar() {
+  { echo "$1"; { grep -E '^(ok |FALHA|Partida)|não ligou|não rodou' "$tmp/prova" || tail -n 3 "$tmp/prova"; } | tail -n 12 | cut -c1-300; } | docker compose exec -T app node -e '
+    const [first, ...lines] = require("fs").readFileSync(0, "utf8").trim().split("\n"), file = require("path").join(require("path").dirname(process.env.DB_PATH), "voz.json");
+    require("fs").writeFileSync(file, JSON.stringify({ passed: first === "aprovado", at: new Date().toISOString(), lines }));' >/dev/null 2>&1 || true
+}
 trap 'echo; echo "Interrompido. Nada foi publicado agora."; exit 130' INT
 echo "1/3 Preparando os programas e testando na GPU. Pode levar até 10 minutos; cada etapa aparece aqui."
 # Ao ser interrompida, a Modal encerra sem acusar erro: só vale a linha que a própria prova escreve no fim.
 na_modal timeout 900 modal run voz_modal.py::testar 2>&1 | tee "$tmp/prova" || true
-grep -q '^PROVA APROVADA' "$tmp/prova" || { echo "O teste falhou. Nada foi publicado, e a agenda continua igual."; exit 1; }
+grep -q '^PROVA APROVADA' "$tmp/prova" || { registrar reprovado; echo "O teste falhou. Nada foi publicado, e a agenda continua igual."; exit 1; }
 echo "2/3 Teste aprovado. Publicando."
 na_modal modal deploy voz_modal.py
 
@@ -82,4 +88,5 @@ P
   rm -f .env.antes
 fi
 echo "$VERSAO_VOZ" > .gpu/voz-publicada
+registrar aprovado
 echo "Pronto. No painel, toque no microfone e em \"Conversar com a assistente\"."

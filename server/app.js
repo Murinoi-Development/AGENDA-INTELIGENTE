@@ -56,7 +56,7 @@ export function phoneBR(v) {
   return d;
 }
 
-export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', basePath = '', backup, fetcher, modal, ai, gpu } = {}) {
+export function createApp(db, { trustProxy = false, now = () => new Date(), siteUrl = 'https://localhost', basePath = '', backup, fetcher, modal, ai, gpu, voiceReport } = {}) {
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
@@ -211,7 +211,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   const adminRoute = (m, p, h, extra) => route(m, `/api/admin${p}`, h, true, extra);
 
   // `version` mostra qual commit está no ar; `busy`, se há simulação em andamento.
-  route('GET', '/api/health', () => ({ ok: true, version: process.env.VERSAO || null, busy: mirror.busy() }));
+  route('GET', '/api/health', () => ({ ok: true, version: process.env.VERSAO || null, busy: mirror.busy(), ...(gpu && { voice: voiceStatus() }) }));
   const publicInfo = () => ({
     business: setting('business'), today: today(), mirror: mirrorReady(), horizonDays: setting('rules').horizonDays, attendant: attendantName(), ai: !!ai,
     sizes: setting('pricing').sizes,
@@ -540,7 +540,18 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   adminRoute('POST', '/live/speak', async ({ body, ip }) => { needGpu(ip); return { audio: await gpu.speak(text(body.text, 1500, 'texto')) }; });
   adminRoute('DELETE', '/learned/:id', ({ params }) => { run('DELETE FROM learned WHERE id = ?', params.id); return { ok: true }; });
   adminRoute('DELETE', '/messages/:id', ({ params }) => { run('DELETE FROM messages WHERE id = ?', params.id); return { ok: true }; });
-  adminRoute('GET', '/attendant', () => ({ facts: [], daily: 300, ...setting('attendant'), gpu: !!gpu, learned: all('SELECT * FROM learned ORDER BY phrase'), ai: !!ai, free: !!ai?.make, quota: DAILY, usage: aiUsage() }));
+  if (gpu) gpu.onStart = (i) => save('voice_seen', { at: localNow(), card: String(i.placa ?? '').slice(0, 60), seconds: Number(i.partida) || 0, on: Object.fromEntries(Object.entries(i.na_placa ?? {}).slice(0, 5).map(([k, v]) => [k.slice(0, 20), v === true])) });
+  /** Onde a voz rodou na última vez e como foi o último teste. */
+  function voiceStatus() {
+    let test = null;
+    try {
+      const { passed, at, lines } = voiceReport();
+      const bad = lines.find((l) => l.startsWith('FALHA')) ?? lines.at(-1) ?? '';
+      test = { passed: passed === true, at: T.localNow(new Date(at)), card: /^ok\s+placa \(.*?: ([^,\n]+)/m.exec(lines.join('\n'))?.[1] ?? '', ...(passed !== true && { reason: bad.replace(/^FALHA\s+/, '').slice(0, 200) }) };
+    } catch { /* ainda não houve teste */ }
+    return { last: setting('voice_seen'), test };
+  }
+  adminRoute('GET', '/attendant', () => ({ facts: [], daily: 300, ...setting('attendant'), gpu: !!gpu, voice: gpu ? voiceStatus() : null, learned: all('SELECT * FROM learned ORDER BY phrase'), ai: !!ai, free: !!ai?.make, quota: DAILY, usage: aiUsage() }));
   adminRoute('PUT', '/attendant', ({ body }) => {
     if (!Array.isArray(body.faq) || body.faq.length > 60) fail(400, 'Confira as respostas.');
     const old = setting('attendant'), facts = body.facts ?? old.facts ?? [];

@@ -33,9 +33,10 @@ class Testes(unittest.TestCase):
             def pensar(self, corpo): return {"recebi": sorted(corpo)}
             def ouvir(self, dados, palavras): return f"{len(voz.ler_wav(dados)) > 0} {palavras}"
             def falar(self, texto): return texto.encode()
+            def resumo(self): return {"placa": "B200", "partida": 9}
 
         c = TestClient(voz.criar_api(Motor()))
-        self.assertEqual(c.post("/pronto", json={}).json(), {"ok": True})
+        self.assertEqual(c.post("/pronto", json={}).json(), {"ok": True, "placa": "B200", "partida": 9})
         self.assertEqual(c.post("/pensar", json={"messages": [], "model": "outro"}).json(), {"recebi": ["messages"]})
         self.assertEqual(c.post("/ouvir", json={"audio": base64.b64encode(wav()).decode(), "palavras": "Ana"}).json(), {"texto": "True Ana"})
         self.assertEqual(c.post("/ouvir", json={"audio": "UklGRg=="}).status_code, 400)

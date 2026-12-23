@@ -28,6 +28,7 @@ const DEFAULTS = {
   hours: { 0: [], 1: week, 2: week, 3: week, 4: week, 5: week, 6: [] },
   attendant: { enabled: true, name: 'Assistente virtual', faq: [], facts: [], daily: 300 },
   ai_usage: { day: '', messages: 0, usd: 0, month: '', month_usd: 0 },
+  voice_seen: null,
   mirror: { enabled: false, daily: 40, key: '' },
   // Despesas e pró-labore começam zerados: sem eles, não há preço sugerido. Os comprimentos são um ponto de partida.
   pricing: {
