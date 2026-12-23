@@ -6,6 +6,7 @@ const WARM_MS = 90_000;  // depois disso sem uso, a GPU pode já ter desligado
 const START_MS = 280_000;
 
 export function createLocal({ url, key, secret, fetcher = fetch, clock = Date.now }) {
+  const self = { onStart: () => {} }; // a agenda guarda o que a GPU conta sobre si ao ligar
   let seen = -Infinity, waking = null, failed = '';
   async function call(path, body, ms) {
     let r, raw;
@@ -24,17 +25,17 @@ export function createLocal({ url, key, secret, fetcher = fetch, clock = Date.no
     return JSON.parse(raw);
   }
   const ready = () => clock() - seen < WARM_MS;
-  return {
+  return Object.assign(self, {
     ready,
     /** Liga a GPU sem segurar a tela: quem pede pergunta de novo até ficar pronta. */
     wake() {
       const error = failed; failed = '';
-      if (!waking && !ready()) waking = call('/pronto', {}, START_MS).catch((e) => { console.error('GPU da assistente não ligou:', e.message); failed = 'A GPU da assistente não ligou. Tente de novo em instantes.'; }).finally(() => { waking = null; });
+      if (!waking && !ready()) waking = call('/pronto', {}, START_MS).then((info) => { if (info.placa !== undefined) self.onStart(info); }).catch((e) => { console.error('GPU da assistente não ligou:', e.message); failed = 'A GPU da assistente não ligou. Tente de novo em instantes.'; }).finally(() => { waking = null; });
       if (error) throw Object.assign(new Error(error), { status: 502 });
       return ready();
     },
     hear: async (audio, words) => String((await call('/ouvir', { audio, palavras: words }, 15_000)).texto ?? '').trim(),
     speak: async (text) => (await call('/falar', { texto: text }, 15_000)).audio,
     create: async ({ system, tools, messages }) => fromChat((await call('/pensar', { messages: toChat(system, messages), tools: tools.map(plain), max_tokens: 700, temperature: 0.1 }, 60_000)).choices?.[0]),
-  };
+  });
 }

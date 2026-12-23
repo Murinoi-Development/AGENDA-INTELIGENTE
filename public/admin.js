@@ -163,7 +163,8 @@ const VIEWS = {
         ${IDEAS.some((x) => !bot.faq.some((f) => f.phrases.some((y) => norm(y) === norm(x[0])))) && html`<p class="hint">Dúvidas comuns para você responder:</p><div class="chips">${IDEAS.map((x, i) => !bot.faq.some((f) => f.phrases.some((y) => norm(y) === norm(x[0]))) && html`<button type="button" class="secondary" data-idea="${i}">${x[0]}</button>`)}</div>`}
         <button class="secondary" data-faq="-1">Nova resposta</button>
         ${bot.facts.length > 0 && html`<h3>Aprendido por voz</h3><ul class="rows">${bot.facts.map((f, i) => html`<li><div>${f}</div><button class="link danger" data-forget="${i}">Esquecer</button></li>`)}</ul>`}
-        ${bot.learned.length > 0 && html`<h3>Comandos que a assistente aprendeu</h3><ul class="rows">${bot.learned.map((l) => html`<li><div><b>“${l.phrase}”</b><br>${l.action}</div><button class="link danger" data-unlearn="${l.id}">Esquecer</button></li>`)}</ul>`}</section>
+        ${bot.learned.length > 0 && html`<h3>Comandos que a assistente aprendeu</h3><ul class="rows">${bot.learned.map((l) => html`<li><div><b>“${l.phrase}”</b><br>${l.action}</div><button class="link danger" data-unlearn="${l.id}">Esquecer</button></li>`)}</ul>`}
+        ${bot.voice && voiceLines(bot.voice)}</section>
       <section><h2>Agenda no calendário do celular</h2>
         <p>Assine este endereço no Google Agenda ou no Calendário do iPhone para ver os atendimentos junto com seus compromissos. Quem tiver o link vê os nomes, então não compartilhe.</p>
         <div class="copy"><input readonly id="feed" aria-label="Endereço do calendário" value="${siteUrl(cfg.feed)}"><button class="secondary" id="copy">Copiar</button></div>
@@ -302,6 +303,13 @@ function quickAdd(input) {
 }
 
 // A primeira frase vira o título; as demais são outros jeitos de perguntar a mesma coisa.
+/** Situação da voz na GPU: onde rodou e como foi o último teste. */
+function voiceLines({ last, test }) {
+  const when = (at) => `${fmt.short(at)} às ${fmt.time(at)}`, off = last && Object.entries(last.on).filter(([, v]) => !v).map(([k]) => k);
+  return html`<div class="voice"><h3>Voz da assistente</h3>
+    <p class="hint">${last ? `Ligada pela última vez em ${when(last.at)}${last.card ? `, na ${last.card}` : ''}. ${off.length ? `Fora da placa, no processador: ${off.join(' e ')}.` : 'Cérebro, ouvido e fala na placa.'} Levou ${last.seconds} s para carregar.` : 'Ainda não foi usada desde a última atualização.'}</p>
+    ${test && html`<p class="hint">${test.passed ? `Último teste aprovado em ${when(test.at)}${test.card ? `, na ${test.card}` : ''}.` : `Último teste reprovado em ${when(test.at)}: ${test.reason} A versão anterior continua no ar.`}</p>`}</div>`;
+}
 const IDEAS = [
   ['Quais as formas de pagamento?', 'Aceita cartão?', 'Aceita pix?', 'Pode parcelar?', 'Posso pagar em dinheiro?'],
   ['Tem estacionamento?', 'Onde posso estacionar?', 'Tem vaga para carro?'],

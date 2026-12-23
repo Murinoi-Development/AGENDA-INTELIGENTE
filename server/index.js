@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { dirname, join } from 'node:path';
 import { openDb, ensureAdmin } from './db.js';
 import { createApp } from './app.js';
 import { MODELS, anthropic } from './ia.js';
@@ -36,6 +38,8 @@ const server = createServer(createApp(db, {
   modal: MODAL_URL ? { url: MODAL_URL, key: MODAL_KEY, secret: MODAL_SECRET } : undefined,
   ai: CF_TOKEN && CF_CONTA ? { model: 'gratis', make: cloudflare({ account: CF_CONTA, token: CF_TOKEN, first: FREE_MODELS.includes(process.env.IA_MODELO) ? process.env.IA_MODELO : undefined }) } : iaKey ? { model: iaModel, create: anthropic(iaKey, iaModel) } : undefined,
   gpu: VOZ_URL ? createLocal({ url: VOZ_URL, key: VOZ_KEY, secret: VOZ_SECRET }) : undefined,
+  // Escrito por deploy/ligar-voz.sh depois de testar a voz na GPU.
+  voiceReport: () => JSON.parse(readFileSync(join(dirname(path), 'voz.json'), 'utf8')),
   backup: () => dailyBackup(db, path, { force: true }),
 }));
 
