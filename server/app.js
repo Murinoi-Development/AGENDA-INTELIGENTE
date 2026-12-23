@@ -540,7 +540,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
   adminRoute('POST', '/live/speak', async ({ body, ip }) => { needGpu(ip); return { audio: await gpu.speak(text(body.text, 1500, 'texto')) }; });
   adminRoute('DELETE', '/learned/:id', ({ params }) => { run('DELETE FROM learned WHERE id = ?', params.id); return { ok: true }; });
   adminRoute('DELETE', '/messages/:id', ({ params }) => { run('DELETE FROM messages WHERE id = ?', params.id); return { ok: true }; });
-  if (gpu) gpu.onStart = (i) => save('voice_seen', { at: localNow(), card: String(i.placa ?? '').slice(0, 60), seconds: Number(i.partida) || 0, on: Object.fromEntries(Object.entries(i.na_placa ?? {}).slice(0, 5).map(([k, v]) => [k.slice(0, 20), v === true])) });
+  if (gpu) gpu.onStart = (i) => save('voice_seen', { at: localNow(), card: String(i.placa ?? '').slice(0, 60), seconds: Number(i.partida) || 0, parts: Object.fromEntries(Object.entries(i.tempos ?? {}).slice(0, 5).map(([k, v]) => [k.slice(0, 20), Number(v) || 0])), on: Object.fromEntries(Object.entries(i.na_placa ?? {}).slice(0, 5).map(([k, v]) => [k.slice(0, 20), v === true])) });
   /** Onde a voz rodou na última vez e como foi o último teste. */
   function voiceStatus() {
     let test = null;

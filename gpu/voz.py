@@ -182,10 +182,12 @@ class Motor:
         inicio = time.monotonic()
         self.na_placa, self.vez = dispositivo == "cuda", threading.Lock()
 
+        self.tempos = {}
+
         def parte(nome, montar):
-            pronto = montar()
-            aviso(f"{nome}: pronto em {time.monotonic() - inicio:.0f} s")
-            return pronto
+            montar()
+            self.tempos[nome.lower()] = round(time.monotonic() - inicio)
+            aviso(f"{nome}: pronto em {self.tempos[nome.lower()]} s")
 
         def montar_boca():
             self.boca, self.onde = abrir_boca(self.na_placa)
@@ -194,7 +196,8 @@ class Motor:
             from faster_whisper import WhisperModel
 
             self.ouvido = WhisperModel(trazer_ouvido(), device=dispositivo, compute_type="float16" if self.na_placa else "int8")
-            self.ouvir(silencio())
+            # Barulho com o filtro desligado: obriga a placa a carregar tudo agora, e não na primeira fala.
+            list(self.ouvido.transcribe(ler_wav(silencio()), language="pt", vad_filter=False, max_new_tokens=8)[0])
 
         def montar_cerebro():
             try:
@@ -207,7 +210,7 @@ class Motor:
 
         # As três partes ligam ao mesmo tempo: a espera é a da mais demorada, não a soma.
         with ThreadPoolExecutor(3) as grupo:
-            partes = [grupo.submit(parte, *p) for p in (("Cérebro", montar_cerebro), ("Boca", montar_boca), ("Ouvido", montar_ouvido))]
+            partes = [grupo.submit(parte, *p) for p in (("Cérebro", montar_cerebro), ("Fala", montar_boca), ("Ouvido", montar_ouvido))]
             for p in partes:
                 p.result()
         self.ouvir(self.falar("Tudo pronto."))
@@ -222,7 +225,7 @@ class Motor:
             cerebro = uso["size_vram"] >= uso["size"] * 0.95
         except (httpx.HTTPError, LookupError):
             cerebro = False
-        return {"placa": self.placa, "partida": self.partida, "na_placa": {"cérebro": cerebro, "ouvido": self.na_placa, "fala": self.onde == "na placa"}}
+        return {"placa": self.placa, "partida": self.partida, "tempos": self.tempos, "na_placa": {"cérebro": cerebro, "ouvido": self.na_placa, "fala": self.onde == "na placa"}}
 
     def pensar(self, corpo, espera=55):
         r = httpx.post(f"{OLLAMA}/v1/chat/completions", json={**corpo, "model": CEREBRO, "stream": False}, timeout=espera)
