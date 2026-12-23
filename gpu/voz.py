@@ -119,15 +119,30 @@ def para_falar(texto):
     return re.sub(r"\s+", " ", t).strip()
 
 
-def abrir_boca():
+def abrir_boca(na_placa=False):
     import onnxruntime as ort
     from kokoro_onnx import Kokoro
 
     # Na nuvem o contêiner enxerga todos os núcleos da máquina; sem este limite, eles se atropelam e a fala atrasa.
     opcoes = ort.SessionOptions()
     opcoes.intra_op_num_threads, opcoes.inter_op_num_threads = LINHAS, 1
-    sessao = ort.InferenceSession(f"{BOCA}/kokoro.onnx", opcoes, providers=["CPUExecutionProvider"])
-    return Kokoro.from_session(sessao, f"{BOCA}/vozes.bin")
+
+    def montar(onde):
+        boca = Kokoro.from_session(ort.InferenceSession(f"{BOCA}/kokoro.onnx", opcoes, providers=onde), f"{BOCA}/vozes.bin")
+        boca.create("Tudo certo. Pode falar comigo quando quiser.", voice=TIMBRE, lang="pt-br")
+        return boca
+
+    if na_placa:
+        # Cada frase tem um tamanho; procurar o melhor algoritmo a cada uma custaria mais do que falar.
+        placa = ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "DEFAULT", "arena_extend_strategy": "kSameAsRequested"})
+        try:
+            boca = montar([placa, "CPUExecutionProvider"])
+            if boca.sess.get_providers()[0] == "CUDAExecutionProvider":
+                return boca, "na placa"
+            aviso("A boca não achou a placa.")
+        except Exception as e:
+            aviso(f"A boca não rodou na placa: {str(e)[:300]}")
+    return montar(["CPUExecutionProvider"]), "no processador"
 
 
 class Motor:
@@ -141,9 +156,9 @@ class Motor:
             inicio = time.monotonic()
 
         self.na_placa = dispositivo == "cuda"
-        self.boca, self.vez = abrir_boca(), threading.Lock()
-        self.falar("Tudo certo.")
-        passo("Boca")
+        self.vez = threading.Lock()
+        self.boca, self.onde = abrir_boca(self.na_placa)
+        passo(f"Boca ({self.onde})")
         self.ouvido = WhisperModel(OUVIDO, device=dispositivo, compute_type="float16" if self.na_placa else "int8")
         self.ouvir(self.falar("Tudo pronto."))
         passo("Ouvido")
@@ -221,7 +236,7 @@ def provar(motor):
 
     wav = motor.falar("Quero marcar a avaliação capilar na sexta às 14:00.")
     dura, levou = len(wav) / 48_000, time.monotonic() - inicio
-    conferir("boca", dura > 2 and levou < dura, f"{dura:.1f} s de fala")
+    conferir("boca", dura > 2 and levou < dura, f"{dura:.1f} s de fala, {motor.onde}")
     texto = motor.ouvir(wav)
     conferir("ouvido", "capilar" in texto.lower() and "sexta" in texto.lower(), texto)
     conferir("silêncio", not (nada := motor.ouvir(silencio())), nada or "não inventou fala")
@@ -238,6 +253,8 @@ def provar(motor):
             break
     conferir("cérebro", certo, f"tentativa {tentativa}, {chamadas[0]['function']['name'] if chamadas else fala.get('content')}"[:200])
     if motor.na_placa:
+        placa = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
+        conferir("placa", os.environ.get("PLACA", "") in placa, placa or "nvidia-smi não respondeu")
         uso = httpx.get(f"{OLLAMA}/api/ps").json()["models"][0]
         conferir("cérebro inteiro na placa", uso["size_vram"] >= uso["size"] * 0.95, f"{uso['size_vram'] / 1e9:.1f} de {uso['size'] / 1e9:.1f} GB")
     return relatorio

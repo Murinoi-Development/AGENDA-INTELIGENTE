@@ -95,7 +95,7 @@ Testes: `python -m unittest test_worker` (precisa de `numpy`, `pillow` e `opencv
 
 ## Assistente por voz
 
-É um programa separado do espelho (`voz.py` e `voz_modal.py`), em uma placa pequena (L4, 24 GB). Ligar, no VPS, dentro da pasta da agenda:
+É um programa separado do espelho (`voz.py` e `voz_modal.py`), em uma B200 (`GPU` em `voz_modal.py`; a L4 também dá conta e custa cerca de um décimo). Ligar, no VPS, dentro da pasta da agenda:
 
 ```bash
 sudo bash deploy/ligar-voz.sh
@@ -110,4 +110,4 @@ O programa monta a imagem na Modal, faz a prova na própria GPU (fala, ouve o qu
 | Boca | Kokoro 82M, voz feminina `pf_dora` (`TIMBRE` troca) | Apache 2.0; a pronúncia usa o eSpeak NG, GPL 3 |
 | Memória | SQLite da agenda, no VPS | domínio público |
 
-O Kokoro roda no processador, porque na placa exigiria outra versão do CUDA; a fala sai por trechos para começar logo. O Coqui XTTS ficou de fora porque a licença do modelo de voz não permite uso comercial. Testes: `python -m unittest test_voz` (precisa de `numpy`, `httpx` e `fastapi`; não usa GPU).
+Os três modelos rodam na placa; se o Kokoro não conseguir, usa o processador da mesma máquina e a prova avisa. A fala sai por trechos para começar logo. O Coqui XTTS ficou de fora porque a licença do modelo de voz não permite uso comercial. Testes: `python -m unittest test_voz` (precisa de `numpy`, `httpx` e `fastapi`; não usa GPU).
