@@ -119,30 +119,46 @@ def para_falar(texto):
     return re.sub(r"\s+", " ", t).strip()
 
 
+class Boca:
+    """Kokoro no PyTorch, que traz suporte compilado à B200; o ONNX Runtime ainda não traz."""
+
+    def __init__(self, placa):
+        import importlib.util
+        import sys
+        import types
+
+        import torch
+        from kokoro_onnx.tokenizer import Tokenizer
+        from loguru import logger
+
+        logger.remove()  # o Kokoro registraria cada frase falada
+        # Só o modelo interessa. Abrir o pacote inteiro puxaria um dicionário de inglês que não usamos.
+        pacote = types.ModuleType("kokoro")
+        pacote.__path__ = list(importlib.util.find_spec("kokoro").submodule_search_locations)
+        sys.modules["kokoro"] = pacote
+        from kokoro.model import KModel
+
+        torch.set_num_threads(LINHAS)  # na nuvem o contêiner enxerga todos os núcleos da máquina, e eles se atropelariam
+        self.torch, self.pronuncia = torch, Tokenizer()
+        self.modelo = KModel(repo_id="hexgrad/Kokoro-82M", config=f"{BOCA}/config.json", model=f"{BOCA}/kokoro-v1_0.pth").to("cuda" if placa else "cpu").eval()
+        self.timbre = torch.from_numpy(np.load(f"{BOCA}/vozes.bin")[TIMBRE]).to(self.modelo.device)
+        for frase in ("Tudo certo.", "Tudo certo. Pode falar comigo quando quiser, estou ouvindo."):
+            self.criar(frase)  # as primeiras são lentas
+
+    def criar(self, texto):
+        from kokoro_onnx.chunker import split_phonemes
+
+        partes = [self.modelo(p, self.timbre[len(p) - 1]).numpy() for p in split_phonemes(self.pronuncia.phonemize(texto, "pt-br"), 500)]
+        return np.concatenate(partes) if partes else np.zeros(2400, np.float32)
+
+
 def abrir_boca(na_placa=False):
-    import onnxruntime as ort
-    from kokoro_onnx import Kokoro
-
-    # Na nuvem o contêiner enxerga todos os núcleos da máquina; sem este limite, eles se atropelam e a fala atrasa.
-    opcoes = ort.SessionOptions()
-    opcoes.intra_op_num_threads, opcoes.inter_op_num_threads = LINHAS, 1
-
-    def montar(onde):
-        boca = Kokoro.from_session(ort.InferenceSession(f"{BOCA}/kokoro.onnx", opcoes, providers=onde), f"{BOCA}/vozes.bin")
-        boca.create("Tudo certo. Pode falar comigo quando quiser.", voice=TIMBRE, lang="pt-br")
-        return boca
-
     if na_placa:
-        # Cada frase tem um tamanho; procurar o melhor algoritmo a cada uma custaria mais do que falar.
-        placa = ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "DEFAULT", "arena_extend_strategy": "kSameAsRequested"})
         try:
-            boca = montar([placa, "CPUExecutionProvider"])
-            if boca.sess.get_providers()[0] == "CUDAExecutionProvider":
-                return boca, "na placa"
-            aviso("A boca não achou a placa.")
+            return Boca(True), "na placa"
         except Exception as e:
             aviso(f"A boca não rodou na placa: {str(e)[:300]}")
-    return montar(["CPUExecutionProvider"]), "no processador"
+    return Boca(False), "no processador"
 
 
 class Motor:
@@ -184,10 +200,10 @@ class Motor:
 
     def falar(self, texto):
         with self.vez:  # uma frase por vez, com todos os núcleos
-            som, taxa = self.boca.create(para_falar(texto) or "Tudo certo.", voice=TIMBRE, lang="pt-br", speed=1.0)
+            som = self.boca.criar(para_falar(texto) or "Tudo certo.")
         saida = io.BytesIO()
         with wave.open(saida, "wb") as w:
-            w.setparams((1, 2, taxa, 0, "NONE", ""))
+            w.setparams((1, 2, 24000, 0, "NONE", ""))
             w.writeframes((np.clip(som, -1, 1) * 32767).astype(np.int16).tobytes())
         return saida.getvalue()
 
@@ -236,7 +252,7 @@ def provar(motor):
 
     wav = motor.falar("Quero marcar a avaliação capilar na sexta às 14:00.")
     dura, levou = len(wav) / 48_000, time.monotonic() - inicio
-    conferir("boca", dura > 2 and levou < dura, f"{dura:.1f} s de fala, {motor.onde}")
+    conferir("boca", dura > 2 and levou < dura and motor.onde == ("na placa" if motor.na_placa else "no processador"), f"{dura:.1f} s de fala, {motor.onde}")
     texto = motor.ouvir(wav)
     conferir("ouvido", "capilar" in texto.lower() and "sexta" in texto.lower(), texto)
     conferir("silêncio", not (nada := motor.ouvir(silencio())), nada or "não inventou fala")

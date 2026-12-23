@@ -8,10 +8,7 @@ fastapi==0.168.4
 httpx==0.29.0
 numpy
 nvidia-cublas-cu12==12.8.5.5
-nvidia-cublas==13.11.0.59
-nvidia-cuda-runtime==13.5.76
-nvidia-cuda-nvrtc==13.5.79
-nvidia-nvjitlink==13.5.79
-nvidia-cufft==12.5.0.65
-nvidia-curand==10.4.5.76
-nvidia-cudnn-cu13==9.29.0.40
+torch==2.16.0
+transformers==5.27.1
+loguru==0.8.0
+huggingface_hub==2.8.0
