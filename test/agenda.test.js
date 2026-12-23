@@ -10,7 +10,7 @@ import { openDb, ensureAdmin } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { cloudflare } from '../server/gratis.js';
 import { createLocal } from '../server/local.js';
-import { createEar, isEcho, toWav } from '../public/aovivo.js';
+import { createEar, isEcho, pieces, toWav } from '../public/aovivo.js';
 import { daySlots } from '../server/schedule.js';
 import { parseWhen, matches, resolveDate } from '../public/parse.js';
 import { findServices } from '../public/parse.js';
@@ -806,4 +806,12 @@ test('voz: separa fala de silêncio, ignora estalos e reconhece o próprio eco',
   const wav = Buffer.from(toWav([block(0.5), block(0.5)], 48000), 'base64');
   assert.equal(wav.readUInt32LE(24), 16000); assert.equal(wav.length, 44 + 1280 * 2); assert.equal(wav.readInt16LE(44), 16383);
   assert.ok(isEcho('preparei a Ana amanhã', 'Preparei a Ana amanhã às duas. Confirma?')); assert.ok(!isEcho('sim', 'Confirma, sim?')); assert.ok(!isEcho('muda para sexta de manhã', 'Preparei a Ana amanhã. Confirma?'));
+});
+
+test('voz: divide a resposta em trechos curtos sem quebrar valores nem horas', () => {
+  assert.deepEqual(pieces('Certo.'), ['Certo.']);
+  const card = 'Agendar: Ana Souza, Avaliação capilar + Terapia capilar, 23/12 às 14:00, R$ 1.250,50. Confirma?', out = pieces(card);
+  assert.equal(out.join(' '), card); assert.equal(out.at(-1), 'Confirma?');
+  assert.ok(out.length >= 3 && out[0].length <= 60);
+  assert.deepEqual(pieces('**\n\n- 9:00\n- 10:30'), ['- 9:00', '- 10:30']);
 });

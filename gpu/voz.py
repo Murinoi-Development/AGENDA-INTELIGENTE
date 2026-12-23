@@ -1,4 +1,4 @@
-"""Assistente por voz na GPU, só com programas abertos: Ollama pensa, faster-whisper ouve e Piper fala.
+"""Assistente por voz na GPU, só com programas abertos: Ollama pensa, faster-whisper ouve e Kokoro fala.
 
 Nada é gravado: o áudio e os textos passam só pela memória. As ações acontecem na agenda, nunca aqui.
 """
@@ -7,6 +7,7 @@ import io
 import os
 import re
 import subprocess
+import threading
 import time
 import unicodedata
 import wave
@@ -16,7 +17,9 @@ import numpy as np
 
 CEREBRO = os.environ.get("CEREBRO", "qwen2.5:7b")
 OUVIDO = os.environ.get("OUVIDO", "large-v3-turbo")
-BOCA = os.environ.get("BOCA", "/vozes/pt_BR-faber-medium.onnx")
+BOCA = os.environ.get("BOCA", "/voz")  # pasta com o Kokoro e as vozes
+TIMBRE = os.environ.get("TIMBRE", "pf_dora")  # voz feminina brasileira
+LINHAS = int(os.environ.get("LINHAS", "4"))
 OLLAMA = "http://127.0.0.1:11434"
 TAXA = 16000
 
@@ -94,7 +97,7 @@ def ler_wav(dados):
 
 
 def para_falar(texto):
-    """O Piper lê símbolos ao pé da letra: valores, horas e datas viram fala natural."""
+    """A voz lê símbolos ao pé da letra: valores, horas e datas viram fala natural."""
     t = re.sub(r"https?://\S+", "", texto)
     t = "".join(c for c in t if unicodedata.category(c) not in ("So", "Cs", "Co") and c not in "*_#`•\u200d\ufe0f")
 
@@ -116,11 +119,20 @@ def para_falar(texto):
     return re.sub(r"\s+", " ", t).strip()
 
 
+def abrir_boca():
+    import onnxruntime as ort
+    from kokoro_onnx import Kokoro
+
+    # Na nuvem o contêiner enxerga todos os núcleos da máquina; sem este limite, eles se atropelam e a fala atrasa.
+    opcoes = ort.SessionOptions()
+    opcoes.intra_op_num_threads, opcoes.inter_op_num_threads = LINHAS, 1
+    sessao = ort.InferenceSession(f"{BOCA}/kokoro.onnx", opcoes, providers=["CPUExecutionProvider"])
+    return Kokoro.from_session(sessao, f"{BOCA}/vozes.bin")
+
+
 class Motor:
     def __init__(self, dispositivo="cuda"):
         from faster_whisper import WhisperModel
-        from piper import PiperVoice
-
         inicio = time.monotonic()
 
         def passo(nome):
@@ -129,7 +141,8 @@ class Motor:
             inicio = time.monotonic()
 
         self.na_placa = dispositivo == "cuda"
-        self.boca = PiperVoice.load(BOCA)
+        self.boca, self.vez = abrir_boca(), threading.Lock()
+        self.falar("Tudo certo.")
         passo("Boca")
         self.ouvido = WhisperModel(OUVIDO, device=dispositivo, compute_type="float16" if self.na_placa else "int8")
         self.ouvir(self.falar("Tudo pronto."))
@@ -155,15 +168,16 @@ class Motor:
         return " ".join(t.text.strip() for t in trechos if t.no_speech_prob < 0.6 or t.avg_logprob > -0.7).strip()
 
     def falar(self, texto):
+        with self.vez:  # uma frase por vez, com todos os núcleos
+            som, taxa = self.boca.create(para_falar(texto) or "Tudo certo.", voice=TIMBRE, lang="pt-br", speed=1.0)
         saida = io.BytesIO()
         with wave.open(saida, "wb") as w:
-            self.boca.synthesize_wav(para_falar(texto) or "Certo.", w)
+            w.setparams((1, 2, taxa, 0, "NONE", ""))
+            w.writeframes((np.clip(som, -1, 1) * 32767).astype(np.int16).tobytes())
         return saida.getvalue()
 
 
 def criar_api(motor):
-    import threading
-
     from fastapi import Body, FastAPI, HTTPException
 
     api, trava = FastAPI(docs_url=None, redoc_url=None, openapi_url=None), threading.Lock()
@@ -206,7 +220,8 @@ def provar(motor):
             raise RuntimeError("\n".join(relatorio))
 
     wav = motor.falar("Quero marcar a avaliação capilar na sexta às 14:00.")
-    conferir("boca", len(wav) > 40_000, f"{len(wav) // 1024} KB de áudio")
+    dura, levou = len(wav) / 48_000, time.monotonic() - inicio
+    conferir("boca", dura > 2 and levou < dura, f"{dura:.1f} s de fala")
     texto = motor.ouvir(wav)
     conferir("ouvido", "capilar" in texto.lower() and "sexta" in texto.lower(), texto)
     conferir("silêncio", not (nada := motor.ouvir(silencio())), nada or "não inventou fala")
