@@ -80,30 +80,44 @@ function runner(desk, propose, phoneOf) {
 }
 
 /** `desk` traz as consultas e a validação da agenda; veja app.js. */
-export async function command({ text, chat }, desk, brain) {
-  const actions = [];
+export async function command({ text, chat, pending = [] }, desk, brain) {
+  const actions = [], asked = text;
   const propose = (kind, data) => { const c = desk.check(kind, data); if (!actions.some((a) => JSON.stringify(a) === JSON.stringify(c))) actions.push(c); return `Preparado, falta ela confirmar. Na tela: ${[c.title, ...c.lines].join('; ')}`; };
   // Um comando aprendido, dito igual, vira o pedido completo: não depende de a IA lembrar.
   const known = desk.learned.find((l) => plainKey(l.phrase) === plainKey(text));
   if (known) text = brain ? `${text}\n[Comando que eu ensinei. Faça agora: ${known.action}]` : known.action;
   if (!brain) return { ...byRules(text, desk, propose), actions };
 
-  const c = brain.open(chat, () => ({ tools: TOOLS, system: instructions(desk) }));
-  const tools = runner(desk, propose, (label) => realPhone(label, c.phones));
-  const used = new Set();
-  let warned = false;
-  const run = (name, x) => { used.add(name); return tools(name, x); };
-  // Pergunta sobre a agenda respondida sem consulta é palpite: manda consultar, uma vez.
-  const guess = () => {
-    const said = norm(text), slots = FREE.test(said) && !used.has('ver_horarios') && !actions.length;
-    if (warned || !(slots || (!used.size && ASKS.test(said)))) return null;
-    warned = true;
-    return slots ? 'Horário livre só com ver_horarios, que você não usou. Chame ver_horarios agora, com o id do procedimento e o dia, e responda com o que ela devolver.'
-      : 'Você respondeu sem consultar. Use agora a ferramenta certa (ver_agenda, ver_caixa, buscar_cliente ou ver_pendencias) e responda só com o que ela devolver.';
+  const note = `${now(desk)}${pending.length ? `\nNa tela, ainda sem confirmar: ${pending.join(' | ')}. Quem confirma é ela, dizendo só "confirma" ou tocando no botão; você não pode confirmar.` : ''}`;
+  const attempt = async (id) => {
+    const c = brain.open(id, () => ({ tools: TOOLS, system: instructions(desk) }));
+    const tools = runner(desk, propose, (label) => realPhone(label, c.phones));
+    const used = new Set();
+    let warned = false;
+    const run = (name, x) => { used.add(name); return tools(name, x); };
+    // Pergunta sobre a agenda respondida sem consulta é palpite: manda consultar, uma vez.
+    const guess = () => {
+      const said = norm(text), slots = FREE.test(said) && !used.has('ver_horarios') && !actions.length;
+      if (warned || !(slots || (!used.size && ASKS.test(said)))) return null;
+      warned = true;
+      return slots ? 'Horário livre só com ver_horarios, que você não usou. Chame ver_horarios agora, com o id do procedimento e o dia, e responda com o que ela devolver.'
+        : 'Você respondeu sem consultar. Use agora a ferramenta certa (ver_agenda, ver_caixa, buscar_cliente ou ver_pendencias) e responda só com o que ela devolver.';
+    };
+    const reply = await brain.say(c, hidePhones(text, c.phones), note, run, (r) => (guess() ?? (!actions.length && /\b(prepar(ei|ado)|agendei|marquei|remarquei|cancelei|anotei|guardei|aprendi|bloqueei)\b/i.test(r)
+      ? 'Você disse que fez, mas nenhuma ferramenta foi usada. Use a ferramenta certa ou diga o que falta.' : !r && !actions.length ? 'A resposta veio vazia.' : null)));
+    return { reply: brain.exact && actions.length ? readCards(actions, reply) : showPhones(reply, c.phones), actions, chat: c.id };
   };
-  const reply = await brain.say(c, hidePhones(text, c.phones), now(desk), run, (r) => (guess() ?? (!actions.length && /\b(prepar(ei|ado)|agendei|marquei|remarquei|cancelei|anotei|guardei|aprendi|bloqueei)\b/i.test(r)
-    ? 'Você disse que fez, mas nenhuma ferramenta foi usada. Use a ferramenta certa ou diga o que falta.' : !r && !actions.length ? 'A resposta veio vazia.' : null)));
-  return { reply: brain.exact && actions.length ? readCards(actions, reply) : showPhones(reply, c.phones), actions, chat: c.id };
+  try { return await attempt(chat); } catch (e) {
+    if (!e.rejected) throw e;
+    // A IA insistiu em dizer que fez sem fazer. Tenta uma conversa limpa, depois as regras fixas; se nada servir, conta a verdade.
+    console.error('Assistente:', e.message.slice(0, 200));
+    actions.length = 0;
+    if (!pending.length) {
+      try { return await attempt(''); } catch (again) { if (!again.rejected) throw again; actions.length = 0; }
+      try { const r = byRules(known?.action ?? asked, desk, propose); if (actions.length) return { ...r, actions }; } catch { actions.length = 0; }
+    }
+    return { actions, chat, reply: pending.length ? 'Ainda está na tela, sem confirmar. Diga só “confirma”, ou toque no botão.' : 'Não consegui preparar esse pedido, e nada foi mudado. Repita dizendo o que fazer, para quem, o dia e a hora.' };
+  }
 }
 
 const FREE = /\b(livres?|vagas?|disponive(l|is)|encaix\w*)\b/;

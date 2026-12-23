@@ -1,17 +1,13 @@
 // Comandos falados ou escritos da profissional. Cada mudança vira um cartão para confirmar.
 import { $, $$, html, raw, render, fmt, busy, store, toast, whatsapp, siteUrl, firstName } from './ui.js';
-import { norm } from './parse.js';
+import { norm, saysNo, saysYes } from './parse.js';
 import { S, admin, dialog, hooks, price } from './painel.js';
 import { canLive, startLive } from './aovivo.js';
 import { MIC, canListen, canSpeak, hush, listen, speak } from './voz.js';
 
 let chat = '', log = [], cards = [];
 const LIVE = { ligando: 'Acordando a assistente…', ouvindo: 'Pode falar. Toque para desligar', pensando: 'Um instante…', falando: 'Falando. Pode interromper' };
-// Só confirma quando a frase inteira é um sim: "sim, pode confirmar" vale; "sim, mas muda para as três" não.
-const AGREE = /^(sim|confirm(a|ar|o|ado|e)|pode|isso|ok|okay|certo|certinho|manda|fechado|salva|beleza|claro|perfeito|uhum|aham)$/, FILL = /^(ser|mesmo|ver|ai|tudo|por|favor|e|esta|ta|obrigada)$/;
-const YES = { test: (said) => { const w = said.match(/[a-z]+/g) ?? []; return !/\d/.test(said) && w.some((x) => AGREE.test(x)) && w.every((x) => AGREE.test(x) || FILL.test(x)); } };
 const BYE = /^(tchau|(e |era )?so isso|pode desligar|desliga|encerra|ate (mais|logo))([\s,.!]+(tchau|obrigad[ao]|por hoje|so isso|ate (mais|logo)))*[\s,.!]*$/;
-const NO = /^(nao|cancela|descarta\w*|deixa( pra la)?|esquece)[\s.!]*$/;
 
 function message(w) {
   const hello = `Olá, ${firstName(w.name ?? '')}! Aqui é da ${S.info.business.name}.`, link = w.token ? ` Detalhes: ${siteUrl(`/?${w.kind === 'quote' ? 'o' : 'a'}=${w.token}`)}` : '';
@@ -54,19 +50,19 @@ export function commandDialog() {
   }
   async function send(text) {
     log.push({ me: true, text });
-    const open = cards.filter((c) => !c.done), said = norm(text);
-    if (open.length && YES.test(said)) {
+    const open = cards.filter((c) => !c.done);
+    if (open.length && saysYes(text)) {
       draw(true);
       let answer = open.length > 1 ? 'Tudo confirmado.' : 'Feito.';
       for (const c of open) try { await confirmCard(c); } catch (e) { answer = `${c.title}: ${e.message}`; }
       log.push({ text: answer }); draw(); await voice(answer);
       return;
     }
-    if (open.length && NO.test(said)) { cards = cards.filter((c) => c.done); log.push({ text: 'Descartado.' }); draw(); await voice('Descartado.'); return; }
+    if (open.length && saysNo(text)) { cards = cards.filter((c) => c.done); log.push({ text: 'Descartado.' }); draw(); await voice('Descartado.'); return; }
     cards = open;
     draw(true);
     try {
-      const r = await admin('/command', 'POST', { text, chat, live: !!live });
+      const r = await admin('/command', 'POST', { text, chat, live: !!live, pending: open.map((c) => `${c.title}: ${c.lines.join(', ')}`.slice(0, 200)) });
       chat = r.chat ?? chat;
       cards.push(...r.actions);
       log.push({ text: r.reply || 'Confira abaixo.' });

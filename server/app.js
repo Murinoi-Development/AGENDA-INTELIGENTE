@@ -516,7 +516,7 @@ export function createApp(db, { trustProxy = false, now = () => new Date(), site
     };
   }
   adminRoute('POST', '/command', ({ body }) => {
-    const input = { text: text(body.text, 1000, 'comando'), chat: text(body.chat, 40) }, desk = openDesk(), rest = () => withBrain((b) => command(input, desk, b), false);
+    const input = { text: text(body.text, 1000, 'comando'), chat: text(body.chat, 40), pending: (Array.isArray(body.pending) ? body.pending : []).slice(0, 8).map((x) => text(x, 200)).filter(Boolean) }, desk = openDesk(), rest = () => withBrain((b) => command(input, desk, b), false);
     // Em conversa, ou com a GPU já ligada, quem pensa é o nosso modelo. Se ele falhar, segue como antes.
     if (!gpu || !(body.live === true || gpu.ready())) return rest();
     return command(input, desk, gpuBrain).catch((e) => {

@@ -8,10 +8,18 @@ const START_MS = 280_000;
 export function createLocal({ url, key, secret, fetcher = fetch, clock = Date.now }) {
   let seen = -Infinity, waking = null, failed = '';
   async function call(path, body, ms) {
-    const r = await fetcher(url.replace(/\/$/, '') + path, { method: 'POST', signal: AbortSignal.timeout(ms),
-      headers: { 'Modal-Key': key, 'Modal-Secret': secret, 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    const raw = await r.text();
-    if (!r.ok) throw fault(`GPU: HTTP ${r.status} ${raw.slice(0, 200)}`, { status: 502 });
+    let r, raw;
+    try {
+      r = await fetcher(url.replace(/\/$/, '') + path, { method: 'POST', signal: AbortSignal.timeout(ms),
+        headers: { 'Modal-Key': key, 'Modal-Secret': secret, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      raw = await r.text();
+    } catch (e) { r = { ok: false, status: 0 }; raw = e.message; }
+    if (r.status === 400) throw fault('Não entendi esse áudio. Fale de novo.', { status: 400 });
+    if (!r.ok) {
+      seen = -Infinity; // pode estar reiniciando ou trocando de versão: quem chamou espera ficar pronta e repete
+      console.error(`GPU ${path}: HTTP ${r.status} ${raw.slice(0, 200)}`);
+      throw fault('A assistente está reiniciando.', { status: 503 });
+    }
     seen = clock();
     return JSON.parse(raw);
   }
@@ -25,8 +33,8 @@ export function createLocal({ url, key, secret, fetcher = fetch, clock = Date.no
       if (error) throw Object.assign(new Error(error), { status: 502 });
       return ready();
     },
-    hear: async (audio, words) => String((await call('/ouvir', { audio, palavras: words }, 30_000)).texto ?? '').trim(),
-    speak: async (text) => (await call('/falar', { texto: text }, 30_000)).audio,
+    hear: async (audio, words) => String((await call('/ouvir', { audio, palavras: words }, 15_000)).texto ?? '').trim(),
+    speak: async (text) => (await call('/falar', { texto: text }, 15_000)).audio,
     create: async ({ system, tools, messages }) => fromChat((await call('/pensar', { messages: toChat(system, messages), tools: tools.map(plain), max_tokens: 700, temperature: 0.1 }, 60_000)).choices?.[0]),
   };
 }
