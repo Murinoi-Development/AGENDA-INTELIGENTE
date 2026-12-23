@@ -54,10 +54,22 @@ export function isEcho(heard, reply) {
   return a.length > 2 && a.filter((w) => b.has(w)).length / a.length > 0.75;
 }
 
+/** Divide a resposta em trechos curtos, para a fala começar logo. Frases longas quebram nas vírgulas. */
+export function pieces(text) {
+  return text.split(/(?<=[.!?…])\s+|\n+/).filter((s) => /[\p{L}\d]/u.test(s)).flatMap((s) => {
+    if (s.length <= 80) return [s.trim()];
+    return s.split(/(?<=[,;])\s+/).reduce((out, part) => {
+      const now = out.at(-1);
+      if (now && (now.length < 35 || now.length + part.length < 70)) out[out.length - 1] = `${now} ${part}`; else out.push(part);
+      return out;
+    }, []);
+  });
+}
+
 /** `ui.state(nome)`: ligando, ouvindo, pensando, falando. `ui.said(texto)` trata a fala e devolve quando respondeu. `ui.end(aviso)`: acabou. */
 export function startLive(ui) {
   const audio = new AudioContext(); // criado no toque do botão: o iPhone só deixa tocar som assim
-  let mic, over = false, source = null, thinking = false, talking = false, last = Date.now(), reply = '', turn = 0;
+  let mic, over = false, source = null, speaking = false, speech = 0, thinking = false, talking = false, last = Date.now(), reply = '', turn = 0;
 
   function stop(notice = '') {
     if (over) return;
@@ -67,32 +79,50 @@ export function startLive(ui) {
     audio.close().catch(() => {});
     ui.end(notice);
   }
-  function hush() { if (source) { source.onended = null; try { source.stop(); } catch { /* já parou */ } source = null; } }
+  function hush() { speech++; speaking = false; if (source) { source.onended = null; try { source.stop(); } catch { /* já parou */ } source = null; } }
   const rest = () => { last = Date.now(); if (!over) ui.state('ouvindo'); };
   const began = Date.now(), watch = setInterval(() => {
     if (Date.now() - began > LONGEST) stop('A conversa chegou a 15 minutos. Toque para continuar em outra.');
-    else if (thinking || talking || source) last = Date.now();
+    else if (thinking || talking || speaking) last = Date.now();
     else if (Date.now() - last > IDLE) stop('Desliguei por silêncio. Toque para conversar de novo.');
   }, 2000);
 
-  /** Fala com a voz da GPU. Termina quando o som acaba ou ela interrompe. */
+  const load = async (text) => {
+    const { audio: wav } = await admin('/live/speak', 'POST', { text });
+    return audio.decodeAudioData(Uint8Array.from(atob(wav), (c) => c.charCodeAt(0)).buffer);
+  };
+  const play = (sound) => new Promise((done) => {
+    source = audio.createBufferSource(); source.buffer = sound; source.connect(audio.destination);
+    source.onended = () => { source = null; done(); };
+    source.start();
+  });
+  /** Fala com a voz da GPU. Devolve assim que o som começa; o resto dos trechos segue sozinho, até o fim ou ela interromper. */
   async function say(text) {
-    const mine = turn;
+    const mine = turn, [first, ...others] = pieces(text.slice(0, 1500));
+    if (!first) return;
     try {
-      const { audio: wav } = await admin('/live/speak', 'POST', { text: text.slice(0, 1500) });
-      const sound = await audio.decodeAudioData(Uint8Array.from(atob(wav), (c) => c.charCodeAt(0)).buffer);
+      const sound = await load(first);
       if (over || mine !== turn) return;
-      hush(); reply = text;
-      source = audio.createBufferSource(); source.buffer = sound; source.connect(audio.destination);
+      hush(); reply = text; speaking = true;
+      const id = speech, going = () => !over && id === speech;
       ui.state('falando');
-      source.onended = () => { source = null; rest(); };
-      source.start();
+      (async () => {
+        try {
+          for (let now = sound, i = 0; now && going(); i++) {
+            const next = others[i] && load(others[i]);
+            next?.catch(() => {}); // tratado no await abaixo
+            await play(now);
+            now = going() && next ? await next : null;
+          }
+        } catch (e) { if (!over) console.warn('Voz:', e.message); }
+        if (going()) { speaking = false; rest(); }
+      })();
     } catch (e) { if (!over) console.warn('Voz:', e.message); }
   }
 
   async function heard(blocks, during) {
     talking = false;
-    if (!blocks || over) { if (!thinking && !source) rest(); return; }
+    if (!blocks || over) { if (!thinking && !speaking) rest(); return; }
     const mine = ++turn;
     thinking = true; ui.state('pensando');
     try {
@@ -100,7 +130,7 @@ export function startLive(ui) {
       if (over || mine !== turn) return;
       if (text && !(during && isEcho(text, reply))) await ui.said(text);
     } catch (e) { if (!over) ui.note(e.message); } finally {
-      if (mine === turn) { thinking = false; if (!source) rest(); }
+      if (mine === turn) { thinking = false; if (!speaking) rest(); }
     }
   }
 
@@ -121,10 +151,10 @@ export function startLive(ui) {
       }
       if (over) return;
       let during = false;
-      const ear = createEar(() => { talking = true; during = !!source; hush(); if (!thinking) ui.state('ouvindo'); }, (blocks) => heard(blocks, during));
+      const ear = createEar(() => { talking = true; during = speaking; hush(); if (!thinking) ui.state('ouvindo'); }, (blocks) => heard(blocks, during));
       const node = new AudioWorkletNode(audio, 'captura', { numberOfOutputs: 0 });
       // Enquanto ela pensa, não escuta: um pedido por vez, sem atropelar o anterior.
-      node.port.onmessage = ({ data }) => { if (!over && !thinking) ear(data, !!source); };
+      node.port.onmessage = ({ data }) => { if (!over && !thinking) ear(data, speaking); };
       audio.createMediaStreamSource(mic).connect(node);
       rest();
     } catch (e) { stop(e.message); }

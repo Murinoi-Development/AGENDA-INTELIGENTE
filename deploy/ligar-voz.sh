@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assistente por voz na GPU (Modal): Ollama + faster-whisper + Piper. Testa na própria GPU e publica, tudo a partir deste servidor.
+# Assistente por voz na GPU (Modal): Ollama + faster-whisper + Kokoro. Testa na própria GPU e publica, tudo a partir deste servidor.
 #   sudo bash deploy/ligar-voz.sh            liga, ou testa e publica de novo
 #   sudo bash deploy/ligar-voz.sh desligar   esconde a conversa no painel e para a GPU
 # Depois da primeira vez, atualizar.sh chama este programa sozinho quando a voz muda.

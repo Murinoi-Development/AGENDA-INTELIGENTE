@@ -1,6 +1,9 @@
 faster-whisper==1.2.1
 ctranslate2==4.9.4
-piper-tts==1.9.2
+kokoro-onnx==0.6.1
+onnxruntime==1.32.0
+phonemizer==3.6.0
+espeakng-loader==0.2.4
 fastapi==0.168.4
 httpx==0.29.0
 numpy

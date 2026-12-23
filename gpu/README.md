@@ -107,7 +107,7 @@ O programa monta a imagem na Modal, faz a prova na própria GPU (fala, ouve o qu
 | --- | --- | --- |
 | Cérebro | Ollama com Qwen 2.5 7B (`CEREBRO` em `voz_modal.py` troca para `llama3.1:8b`) | MIT e Apache 2.0 |
 | Ouvido | faster-whisper, modelo large-v3-turbo | MIT |
-| Boca | Piper, voz `faber` | GPL 3 e CC0 |
+| Boca | Kokoro 82M, voz feminina `pf_dora` (`TIMBRE` troca) | Apache 2.0; a pronúncia usa o eSpeak NG, GPL 3 |
 | Memória | SQLite da agenda, no VPS | domínio público |
 
-O Coqui XTTS ficou de fora porque a licença do modelo de voz não permite uso comercial. Testes: `python -m unittest test_voz` (precisa de `numpy`, `httpx` e `fastapi`; não usa GPU).
+O Kokoro roda no processador, porque na placa exigiria outra versão do CUDA; a fala sai por trechos para começar logo. O Coqui XTTS ficou de fora porque a licença do modelo de voz não permite uso comercial. Testes: `python -m unittest test_voz` (precisa de `numpy`, `httpx` e `fastapi`; não usa GPU).

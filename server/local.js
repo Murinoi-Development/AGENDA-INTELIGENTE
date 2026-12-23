@@ -1,4 +1,4 @@
-// Assistente do painel na nossa GPU: Ollama pensa, faster-whisper ouve e Piper fala. Veja gpu/voz.py.
+// Assistente do painel na nossa GPU: Ollama pensa, faster-whisper ouve e Kokoro fala. Veja gpu/voz.py.
 // A GPU liga quando a profissional chama e desliga sozinha depois da conversa.
 import { fault, fromChat, plain, toChat } from './gratis.js';
 
