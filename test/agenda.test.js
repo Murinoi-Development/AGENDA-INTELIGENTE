@@ -12,7 +12,7 @@ import { cloudflare } from '../server/gratis.js';
 import { createLocal } from '../server/local.js';
 import { createEar, isEcho, pieces, toWav } from '../public/aovivo.js';
 import { daySlots } from '../server/schedule.js';
-import { parseWhen, matches, resolveDate } from '../public/parse.js';
+import { parseWhen, matches, resolveDate, saysNo, saysYes } from '../public/parse.js';
 import { findServices } from '../public/parse.js';
 import { suggest, marginOf } from '../public/pricing.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -814,4 +814,38 @@ test('voz: divide a resposta em trechos curtos sem quebrar valores nem horas', (
   assert.equal(out.join(' '), card); assert.equal(out.at(-1), 'Confirma?');
   assert.ok(out.length >= 3 && out[0].length <= 60);
   assert.deepEqual(pieces('**\n\n- 9:00\n- 10:30'), ['- 9:00', '- 10:30']);
+});
+
+test('voz: reconhece sim e não ditos de vários jeitos, sem confundir com outro pedido', () => {
+  for (const x of ['sim', 'Confirma.', 'sim, pode confirmar', 'Pode confirmar o agendamento', 'pode marcar', 'isso mesmo, obrigada', 'tá certo']) assert.ok(saysYes(x), x);
+  for (const x of ['sim, mas muda para as três', 'confirma às 15', 'confirma o horário da Ana', 'pode fazer um orçamento', 'não pode', 'o agendamento', 'pode cancelar']) assert.ok(!saysYes(x), x);
+  for (const x of ['não', 'não, deixa pra lá', 'descarta isso']) assert.ok(saysNo(x), x);
+  for (const x of ['cancela a Ana', 'não, é às três', 'isso']) assert.ok(!saysNo(x), x);
+});
+
+test('voz na GPU: pedido que a IA diz ter feito sem fazer é refeito, ou ela conta a verdade', async (t) => {
+  const f = fakeGpu(['Agendei!', 'Agendei sim!', [['ensinar', { fato: 'Aceitamos Pix.' }]], 'Certo.', 'Marquei!', 'Marquei!', 'Agendei!', 'Agendei!', 'Agendei!', 'Agendei!']);
+  const { login } = await start(t, { gpu: f.make() }), admin = await login();
+  let r = (await admin('POST', '/command', { text: 'fala para as clientes do Pix', live: true })).data;
+  assert.equal(r.actions[0].kind, 'teach'); // a segunda tentativa, em conversa limpa, resolve
+  r = (await admin('POST', '/command', { text: 'então confirma para mim aquele', live: true, pending: ['Agendar: Ana, 05/01 às 14:00'] })).data;
+  assert.match(r.reply, /Diga só “confirma”/); assert.equal(r.actions.length, 0);
+  assert.match(JSON.stringify(f.seen.at(-2).body), /ainda sem confirmar: Agendar: Ana/);
+  r = (await admin('POST', '/command', { text: 'resolve aquilo lá', live: true })).data;
+  assert.match(r.reply, /nada foi mudado/); assert.equal(f.seen.length, 10);
+});
+
+test('voz na GPU: se ela reinicia no meio, avisa e volta a ficar pronta', async (t) => {
+  let down = false;
+  const f = fakeGpu([]), gpu = f.make({ fetcher: async (u, o) => { if (down) throw new DOMException('demorou', 'TimeoutError'); return f.fetcher(u, o); } });
+  const admin = await (await start(t, { gpu })).login(), audio = 'UklGRg==', settle = () => new Promise((ok) => { setTimeout(ok, 20); });
+  assert.equal((await admin('POST', '/live/hear', { audio })).status, 200);
+  down = true;
+  const r = await admin('POST', '/live/hear', { audio });
+  assert.equal(r.status, 503); assert.match(r.data.error, /reiniciando/);
+  down = false;
+  assert.equal((await admin('POST', '/live/wake', {})).data.ready, false); // não finge que está pronta
+  await settle();
+  assert.equal((await admin('POST', '/live/wake', {})).data.ready, true);
+  assert.equal((await admin('POST', '/live/hear', { audio })).data.text, 'marca a Ana amanhã');
 });

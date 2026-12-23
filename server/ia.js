@@ -58,7 +58,7 @@ export function createBrain({ create, model, clock = Date.now, onUsage = () => {
         if (r.stop_reason === 'end_turn') {
           const reply = r.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim(), wrong = check(reply);
           if (!wrong) { c.turns++; return reply; }
-          if (fixed) throw new Error(`resposta reprovada: ${wrong}`);
+          if (fixed) throw Object.assign(new Error(`resposta reprovada: ${wrong}`), { rejected: true });
           fixed = true;
           c.messages.push({ role: 'user', content: `[Conferência automática, a pessoa não viu sua última resposta] ${wrong} Refaça a resposta para a pessoa, usando ferramentas se precisar, sem citar esta conferência.` });
           continue;

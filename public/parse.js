@@ -109,3 +109,11 @@ export function findServices(text, services, sizes = []) {
 }
 /** Tira palavras de ligação, para sobrar só o nome da cliente. */
 export const onlyName = (text) => text.split(/\s+/).filter((x) => x && !FILLER.has(norm(x))).join(' ');
+
+// Resposta aos cartões na tela. Só vale quando a frase inteira é um sim (ou um não): "sim, pode confirmar o agendamento" confirma; "sim, mas muda para as três" é outro pedido.
+const AGREE = /^(sim|confirm(a|ar|o|ado|e|ada)|pode|isso|ok|okay|certo|certinho|manda|fechado|salva|beleza|claro|perfeito|uhum|aham)$/;
+const AROUND = /^(ser|mesmo|ver|ai|tudo|por|favor|e|o|a|os|as|esse|essa|este|esta|ta|eu|agora|ja|obrigad[oa]|marcar|agendar|bloquear|salvar|enviar|agendamento|horario|bloqueio|orcamento|pedido|mensagem|comando)$/;
+const REFUSE = /^(nao|cancela|descarta|descartar|deixa|esquece)$/, AROUND_NO = /^(pra|para|la|isso|quero|por|favor|obrigad[oa]|o|a|esse|essa|tudo)$/;
+const only = (text, main, around) => { const said = norm(text), w = said.match(/[a-z]+/g) ?? []; return !/\d/.test(said) && w.some((x) => main.test(x)) && w.every((x) => main.test(x) || around.test(x)); };
+export const saysYes = (text) => only(text, AGREE, AROUND);
+export const saysNo = (text) => only(text, REFUSE, AROUND_NO);

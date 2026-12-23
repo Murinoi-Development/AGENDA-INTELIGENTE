@@ -120,13 +120,33 @@ export function startLive(ui) {
     } catch (e) { if (!over) console.warn('Voz:', e.message); }
   }
 
+  /** Espera a GPU ligar, sem travar a tela. */
+  async function ready() {
+    for (const until = Date.now() + 285_000; !(await admin('/live/wake', 'POST', {})).ready;) {
+      if (over) return;
+      if (Date.now() > until) throw new Error('A GPU demorou demais para ligar. Tente de novo.');
+      await new Promise((r) => { setTimeout(r, 1500); });
+      last = Date.now();
+    }
+  }
+  /** Pede à GPU. Se ela estiver reiniciando, avisa, espera e repete, para ela não precisar falar de novo. */
+  async function ask(path, body) {
+    try { return await admin(path, 'POST', body); } catch (e) {
+      if (e.status !== 503 || over) throw e;
+      ui.note('A assistente está reiniciando. Guardei o que você disse; um instante.'); ui.state('ligando');
+      await ready();
+      if (!over) ui.state('pensando');
+      return admin(path, 'POST', body);
+    }
+  }
+
   async function heard(blocks, during) {
     talking = false;
     if (!blocks || over) { if (!thinking && !speaking) rest(); return; }
     const mine = ++turn;
     thinking = true; ui.state('pensando');
     try {
-      const { text } = await admin('/live/hear', 'POST', { audio: toWav(blocks, audio.sampleRate) });
+      const { text } = await ask('/live/hear', { audio: toWav(blocks, audio.sampleRate) });
       if (over || mine !== turn) return;
       if (text && !(during && isEcho(text, reply))) await ui.said(text);
     } catch (e) { if (!over) ui.note(e.message); } finally {
@@ -143,12 +163,7 @@ export function startLive(ui) {
     try {
       await audio.resume();
       await audio.audioWorklet.addModule(new URL('./captura.js', import.meta.url));
-      for (const until = Date.now() + 285_000; !(await admin('/live/wake', 'POST', {})).ready;) {
-        if (over) return;
-        if (Date.now() > until) throw new Error('A GPU demorou demais para ligar. Tente de novo.');
-        await new Promise((r) => { setTimeout(r, 1500); });
-        last = Date.now();
-      }
+      await ready();
       if (over) return;
       let during = false;
       const ear = createEar(() => { talking = true; during = speaking; hush(); if (!thinking) ui.state('ouvindo'); }, (blocks) => heard(blocks, during));
